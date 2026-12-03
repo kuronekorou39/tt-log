@@ -2418,36 +2418,27 @@ const keptRanges = (g, dur = g.dur || 0) => {
 const lengthOf = ranges => ranges.reduce((sum, [a, b]) => sum + b - a, 0);
 let saveBar = store.get('saveBar') !== '0';
 // 上の点数・字幕・下のシークバーを映像に描く。t は元の動画の時刻
-function saveOverlay(g, W, H, ranges, snap) {
+// シークバーは切った区間があっても元の動画の長さのまま描き、切った分は位置が飛ぶ
+function saveOverlay(g, W, H, dur, snap) {
   const FONT = 'system-ui, sans-serif', COLORS = ['#f07484', '#5db6d9'], SCORE = ['#ff9aa6', '#8fd3ef'];
-  const total = lengthOf(ranges) || 1;
-  const toOut = t => {
-    let sum = 0;
-    for (const [a, b] of ranges) { if (t < b) return sum + Math.max(0, t - a); sum += b - a; }
-    return sum;
-  };
   const barH = snap.bar ? Math.round(H * 0.1) : 0, pad = Math.round(H * 0.025);
   const trackY = H - barH / 2, trackH = Math.max(3, Math.round(H * 0.012));
-  const xOf = t => pad + toOut(t) / total * (W - pad * 2);
+  const xOf = t => pad + Math.min(1, Math.max(0, t / (dur || 1))) * (W - pad * 2);
   let bar = null;
   if (snap.bar) {
     bar = new OffscreenCanvas(W, barH);
     const c = bar.getContext('2d'), y = barH / 2, px = Math.round(barH * 0.3);
     c.fillStyle = 'rgba(0,0,0,.6)'; c.fillRect(0, 0, W, barH);
     c.fillStyle = 'rgba(255,255,255,.25)'; c.fillRect(pad, y - trackH / 2, W - pad * 2, trackH);
-    const kept = x => ranges.some(([a, b]) => a <= x && x <= b);
     const ranged = g.points.filter(p => p.r);
     ranged.forEach((p, k) => {
       const end = k + 1 < ranged.length ? Math.min(p.r[1], ranged[k + 1].r[0]) : p.r[1];
       c.fillStyle = COLORS[p.w];
-      for (const [x0, x1] of ranges) {
-        const from = Math.max(p.r[0], x0), to = Math.min(end, x1);
-        if (to > from) c.fillRect(xOf(from), y - trackH / 2, Math.max(1, xOf(to - 1e-3) - xOf(from)), trackH);
-      }
+      if (end > p.r[0]) c.fillRect(xOf(p.r[0]), y - trackH / 2, Math.max(1, xOf(end) - xOf(p.r[0])), trackH);
     });
     c.font = `700 ${px}px ${FONT}`; c.textAlign = 'center'; c.textBaseline = 'middle';
     const last = [-1e9, -1e9];
-    g.points.filter(p => p.vt !== null && kept(p.vt)).forEach(p => {
+    g.points.filter(p => p.vt !== null).forEach(p => {
       const x = xOf(p.vt), label = `${p.s[0]}-${p.s[1]}`, w = c.measureText(label).width + px * 0.4;
       c.fillStyle = COLORS[p.w];
       c.fillRect(x - 1, y - trackH, 2, trackH * 2);
@@ -2572,7 +2563,7 @@ async function runFastSave(g, url, tier, snap, onInput) {
   const ranges = snapRanges(snap, duration);
   const total = lengthOf(ranges);
   if (!total) return false;
-  const overlay = saveOverlay(g, ow, oh, ranges, snap);
+  const overlay = saveOverlay(g, ow, oh, duration, snap);
   // コマ数を伝えないと圧縮器が 30 コマと見なして大きくなる。一定のビットレートで、端末によらず狙った大きさに
   const srcFps = Math.round((await track.computePacketStats(120)).averagePacketRate) || 60;
   const frameRate = Math.min(tier.fps || srcFps, srcFps);
@@ -2846,7 +2837,7 @@ async function runSave(g, tier, snap) {
   src.currentTime = a;
   await new Promise(r => src.addEventListener('seeked', r, { once: true }));
   let done = false;
-  const overlay = saveOverlay(g, OW, OH, ranges, snap);
+  const overlay = saveOverlay(g, OW, OH, src.duration, snap);
   const recStart = performance.now();
   const draw = () => {
     if (done) return;
