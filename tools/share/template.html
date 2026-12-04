@@ -465,6 +465,8 @@ html:not(.wide) #facepop, html:not(.wide) #clippop { left:0; right:0; bottom:0; 
         <button id="rate" aria-label="速さ"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a9 9 0 1 1 16 0M12 14l4-5"/></svg><span class="lbl">速さ</span><span id="ratev">1×</span></button>
         <button id="rallyonly" class="tg" aria-label="試合をしているところだけ再生"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></svg><span class="lbl">試合だけ</span></button>
         <button id="score" class="tg" aria-label="動画の上の点数"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg><span class="lbl">点数</span></button>
+        <button class="tg nameshow" data-p="0"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span class="lbl"></span></button>
+        <button class="tg nameshow" data-p="1"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span class="lbl"></span></button>
         <button id="caps" class="tg" aria-label="字幕" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15h4M15 15h2M7 11h2M13 11h4"/></svg><span class="lbl">字幕</span></button>
         <button id="voice" class="tg" aria-label="胸元マイクの音" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg><span class="lbl">マイク</span></button>
         <button id="fullscreen" class="tg" aria-label="全画面"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg><span class="lbl">全画面</span></button>
@@ -1035,9 +1037,9 @@ function updateHead() {
   document.getElementById('time').textContent = `${fmt(v.currentTime)} / ${fmt(d)}`;
   const k = currentIndex();
   const p = DATA.games[current].points[k];
-  const g = DATA.games[current], l = g.vl, sc = p ? p.s : [0, 0];
+  const g = DATA.games[current], l = g.vl, sc = p ? p.s : [0, 0], names = scoreNames();
   document.getElementById('now').innerHTML =
-    `<span class="${'ab'[l]}">${esc(DATA.names[l])}</span> ${sc[l]} - ${sc[1 - l]} <span class="${'ab'[1 - l]}">${esc(DATA.names[1 - l])}</span>`;
+    `<span class="${'ab'[l]}">${esc(names[l])}</span> ${sc[l]} - ${sc[1 - l]} <span class="${'ab'[1 - l]}">${esc(names[1 - l])}</span>`;
   showCaption();
   seek.querySelectorAll('.mk').forEach(m => m.classList.toggle('cur', !!p && +m.dataset.vt === p.vt));
   if (k !== lastMark) { lastMark = k; renderGames(k); }
@@ -1755,6 +1757,23 @@ function showScore() {
 }
 document.getElementById('score').onclick = () => { scoreOn = !scoreOn; store.set('scoreOn', scoreOn ? '1' : '0'); showScore(); };
 showScore();
+// 点数に出す名前。伏せた人は P1・P2 にする。回をまたいで名前ごとに覚える
+const PLAIN_NAMES = ['P1', 'P2'];
+let hiddenNames = [];
+try { hiddenNames = JSON.parse(store.get('hiddenNames')) || []; } catch {}
+const scoreNames = () => DATA.names.map((n, k) => hiddenNames.includes(n) ? PLAIN_NAMES[k] : n);
+document.querySelectorAll('.nameshow').forEach(b => {
+  const name = DATA.names[+b.dataset.p];
+  b.querySelector('.lbl').textContent = name;
+  b.setAttribute('aria-label', `点数に${name}の名前を出す`);
+  b.classList.toggle('on', !hiddenNames.includes(name));
+  b.onclick = () => {
+    hiddenNames = hiddenNames.includes(name) ? hiddenNames.filter(n => n !== name) : [...hiddenNames, name];
+    store.set('hiddenNames', JSON.stringify(hiddenNames));
+    b.classList.toggle('on', !hiddenNames.includes(name));
+    updateHead();
+  };
+});
 
 let capsOn = store.get('capsOn') !== '0';
 function showCaption() {
@@ -2455,7 +2474,7 @@ function saveOverlay(g, W, H, dur, snap) {
     let p = null;
     for (const q of g.points) if (q.vt !== null && q.vt <= t + 0.3) p = q;
     const l = g.vl, sc = p ? p.s : [0, 0], px = Math.round(H * 0.042);
-    const parts = [[DATA.names[l], SCORE[l]], [` ${sc[l]} - ${sc[1 - l]} `, '#fff'], [DATA.names[1 - l], SCORE[1 - l]]];
+    const parts = [[snap.names[l], SCORE[l]], [` ${sc[l]} - ${sc[1 - l]} `, '#fff'], [snap.names[1 - l], SCORE[1 - l]]];
     c.font = `800 ${px}px ${FONT}`; c.textAlign = 'left'; c.textBaseline = 'middle';
     const width = parts.reduce((sum, [text]) => sum + c.measureText(text).width, 0);
     const h = px * 1.5, top = Math.round(H * 0.02);
@@ -2760,7 +2779,7 @@ function takeSnapshot(g, tier) {
     path: saveSource(g, tier),
     ranges: playOf(g) === 'all' ? null : keptRanges(g).map(([a, b]) => [a, b]),
     view: { ...view },
-    score: scoreOn, caps: capsOn, bar: saveBar, voice: voiceOn,
+    score: scoreOn, names: scoreNames(), caps: capsOn, bar: saveBar, voice: voiceOn,
     faceSet: JSON.parse(JSON.stringify(faceSet)),
     faceLabels: { ...faceLabels },
     hold: false,  // 再生しながら録る方式は、録り終わるまで保護を続ける
