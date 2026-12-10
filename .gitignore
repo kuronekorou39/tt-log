@@ -14,3 +14,6 @@ DerivedData/
 # 友人に渡すまとめ（動画・実名を含む）
 /share/
 __pycache__/
+
+# uv の仮想環境
+.venv/

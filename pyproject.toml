@@ -1,0 +1,32 @@
+[project]
+name = "tt-log-tools"
+version = "0.1.0"
+description = "TT Log の PC 側の道具（受け取りサーバ・まとめ作成）"
+authors = [{ name = "rou39" }]
+requires-python = ">=3.13"
+dependencies = [
+    "zeroconf",
+    "numpy",
+    "scipy",
+    "soundfile",
+    "opencv-python",
+    "torch",
+    "torchvision",
+]
+
+[project.urls]
+Homepage = "https://rou39.com"
+Repository = "https://github.com/kuronekorou39/tt-log"
+
+[tool.uv]
+package = false
+
+# 顔の検出は GPU で回すので CUDA 版の PyTorch を使う
+[tool.uv.sources]
+torch = { index = "pytorch-cu130" }
+torchvision = { index = "pytorch-cu130" }
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true

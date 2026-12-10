@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "local" / "receiver.json"
 INBOX = ROOT / "local" / "inbox"
 
-PORT = 52741
+PORT = 8741    # 32768 以上は Windows（49152〜）や WSL（32768〜60999）が予約することがあるので避ける
 SERVICE = "_ttlog-recv._tcp.local."
 CHUNK_MAX = 16 * 1024 * 1024
 JSON_MAX = 1024 * 1024

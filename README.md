@@ -29,11 +29,10 @@ iOS / iPadOS 17 以上で動きます。App Store では配っていません。
 
 ## 受け取りサーバ（PC）
 
-アプリの「PCへ送る」で、記録と動画を同じ Wi-Fi の PC に送れます。PC 側で起動しておきます。
+アプリの「PCへ送る」で、記録と動画を同じ Wi-Fi の PC に送れます。PC 側で [uv](https://docs.astral.sh/uv/) を使って起動しておきます。
 
 ```
-pip install -r tools/receiver/requirements.txt
-python tools/receiver/receiver.py
+uv run tools/receiver/receiver.py
 ```
 
 画面に出る6桁のコードを、アプリで最初に1度だけ入れます。受け取ったものは `local/inbox/` に置かれます。
