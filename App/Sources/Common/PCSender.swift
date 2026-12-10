@@ -84,11 +84,13 @@ struct PCSendJob {
 enum PCSendError: LocalizedError {
     case message(String)
     case unpaired
+    case notFound
 
     var errorDescription: String? {
         switch self {
         case .message(let m): return m
         case .unpaired: return "PCとつなぎ直してください"
+        case .notFound: return "PCが見つかりません"
         }
     }
 }
@@ -142,7 +144,7 @@ private final class PCFinder {
             b.start(queue: .main)
             browser = b
             DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
-                MainActor.assumeIsolated { self?.finish(.failure(PCSendError.message("PCが見つかりません"))) }
+                MainActor.assumeIsolated { self?.finish(.failure(PCSendError.notFound)) }
             }
         }
     }
@@ -160,7 +162,7 @@ private final class PCFinder {
                         let ip = "\(address)".split(separator: "%").first.map(String.init) ?? "\(address)"
                         self.finish(.success("\(ip):\(port.rawValue)"))
                     } else {
-                        self.finish(.failure(PCSendError.message("PCが見つかりません")))
+                        self.finish(.failure(PCSendError.notFound))
                     }
                 case .failed:
                     self.finish(.failure(PCSendError.message("PCに接続できません")))
@@ -204,7 +206,7 @@ final class PCSender: ObservableObject {
 
     static let shared = PCSender()
     nonisolated static let serviceType = "_ttlog-recv._tcp"
-    private static let port = 52741
+    private static let port = 8741
     private static let chunkSize = 8 * 1024 * 1024
     private static let retries = 3
     private static let pollSeconds: UInt64 = 5
@@ -270,6 +272,11 @@ final class PCSender: ObservableObject {
                 PCToken.clear()
                 self.isPaired = false
                 self.phase = .failed(PCSendError.unpaired.localizedDescription)
+            } catch PCSendError.notFound {
+                // 見つからないときはアドレスを入れられるよう「PCとつなぐ」を出す
+                self.phase = .failed(PCSendError.notFound.localizedDescription)
+                self.afterPairing = { [weak self] in self?.send(job) }
+                self.showsPairing = true
             } catch {
                 self.phase = .failed((error as? PCSendError)?.localizedDescription ?? "PCに接続できません")
             }
@@ -326,6 +333,14 @@ final class PCSender: ObservableObject {
         if let saved = host, let (_, status) = try? await call("GET", "/v1/ping", host: saved, token: token, timeout: 4) {
             if status == 401 { throw PCSendError.unpaired }
             if status == 200 { return saved }
+        }
+        // ポートを変えたので、覚えているアドレスを今のポートでも試す
+        if let ip = host?.split(separator: ":").first.map(String.init) {
+            let moved = "\(ip):\(Self.port)"
+            if moved != host, let (_, status) = try? await call("GET", "/v1/ping", host: moved, token: token, timeout: 4) {
+                if status == 401 { throw PCSendError.unpaired }
+                if status == 200 { host = moved; return moved }
+            }
         }
         let found = try await PCFinder().find(timeout: 8)
         let (_, status) = try await call("GET", "/v1/ping", host: found, token: token, timeout: 4)
