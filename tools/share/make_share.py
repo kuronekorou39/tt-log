@@ -74,9 +74,8 @@ def player_names(blob: bytes) -> list[str]:
     return ["A", "B"]
 
 
-def server_of(game_index: int, scores: list[int], first_server: int) -> int:
-    """サーブは2本ごとに交代、10-10 以降は1本ごと。ゲームごとに最初のサーバーが入れ替わる。"""
-    first = first_server if game_index % 2 == 0 else 1 - first_server
+def server_of(first: int, scores: list[int]) -> int:
+    """サーブは2本ごとに交代、10-10 以降は1本ごと。first はそのゲームで最初にサーブした選手。"""
     played = scores[0] + scores[1]
     deuce = (POINTS_TO_WIN - 1) * 2
     changes = played // 2 if played < deuce else deuce // 2 + (played - deuce)
@@ -84,9 +83,21 @@ def server_of(game_index: int, scores: list[int], first_server: int) -> int:
 
 
 def build_games(log: dict) -> list[dict]:
-    """スコアボードの操作を順に反映して、ゲームごとの得点の並びを作る（アプリの RuleEngine と同じ規則）。"""
-    first_server = log["config"]["firstServer"]
-    games = [{"index": 0, "start": apple_time(log["startedAt"]), "end": None, "winner": None, "points": []}]
+    """スコアボードの操作を順に反映して、ゲームごとの得点の並びを作る（アプリの RuleEngine と同じ規則）。
+
+    選手は 0 / 1 で表す。3人以上で回すときは、players がその2人（参加者の番号）。left はスコアボードの左にいる選手。
+    """
+    # いまの2人の始め方と、その2人になったゲームの番号。最初のサーブとエンドはゲームごとに入れ替わる
+    pair, since = {"players": [0, 1], **{k: log["config"][k] for k in ("firstServer", "firstLeft")}}, 0
+
+    def of_game(key: str, index: int) -> int:
+        return pair[key] if (index - since) % 2 == 0 else 1 - pair[key]
+
+    def new_game(index: int, start: dt.datetime) -> dict:
+        return {"index": index, "start": start, "end": None, "winner": None, "points": [],
+                "players": pair["players"], "left": of_game("firstLeft", index)}
+
+    games = [new_game(0, apple_time(log["startedAt"]))]
     scores = [0, 0]
     over = False
     for e in log["events"]:
@@ -96,18 +107,23 @@ def build_games(log: dict) -> list[dict]:
             if over:
                 continue
             w = ev["point"]["winner"]
-            server = server_of(g["index"], scores, first_server)
+            server = server_of(of_game("firstServer", g["index"]), scores)
             scores[w] += 1
             g["points"].append({"at": at, "winner": w, "scores": list(scores), "server": server, "source": e["source"]})
             if scores[w] >= POINTS_TO_WIN and scores[w] - scores[1 - w] >= 2:
                 g["end"], g["winner"], over = at, w, True
-        elif "startNextGame" in ev:
+        elif "startNextGame" in ev or "startNextGameWith" in ev:
             if not over and scores == [0, 0]:
                 continue
             if g["end"] is None:
                 g["end"] = at
-            games.append({"index": g["index"] + 1, "start": at, "end": None, "winner": None, "points": []})
+            if "startNextGameWith" in ev:
+                pair, since = ev["startNextGameWith"]["lineup"], g["index"] + 1
+            games.append(new_game(g["index"] + 1, at))
             scores, over = [0, 0], False
+        elif "changePlayers" in ev:
+            pair, since = ev["changePlayers"]["lineup"], g["index"]
+            g["players"], g["left"] = pair["players"], pair["firstLeft"]
         elif "resetGame" in ev:
             if scores == [0, 0]:
                 continue
@@ -197,32 +213,33 @@ def video_time(parts: list[dict], at: dt.datetime, shift: list[float] | None = N
 CLOSE_FROM = 9
 
 
-def stats(games: list[dict]) -> list[dict]:
+def stats(games: list[dict], count: int) -> list[dict]:
+    """参加者（count 人）の番号順の内訳。"""
     s = [{"points": 0, "srvWon": 0, "srvAll": 0, "rcvWon": 0, "rcvAll": 0, "run": 0, "games": 0,
-          "closeWon": 0, "lead": 0} for _ in range(2)]
-    run, runner = 0, None
+          "closeWon": 0, "lead": 0} for _ in range(count)]
     for g in games:
         run, runner = 0, None
+        two = [s[i] for i in g["players"]]
         if g["winner"] is not None:
-            s[g["winner"]]["games"] += 1
+            two[g["winner"]]["games"] += 1
         before = [0, 0]
         for p in g["points"]:
             w, sv = p["winner"], p["server"]
             # 終盤の競り合い（両方 9 点以上）で取った点
             if min(before) >= CLOSE_FROM:
-                s[w]["closeWon"] += 1
+                two[w]["closeWon"] += 1
             before = p["scores"]
-            s[w]["lead"] = max(s[w]["lead"], before[w] - before[1 - w])
-            s[w]["points"] += 1
-            s[sv]["srvAll"] += 1
-            s[1 - sv]["rcvAll"] += 1
+            two[w]["lead"] = max(two[w]["lead"], before[w] - before[1 - w])
+            two[w]["points"] += 1
+            two[sv]["srvAll"] += 1
+            two[1 - sv]["rcvAll"] += 1
             if w == sv:
-                s[w]["srvWon"] += 1
+                two[w]["srvWon"] += 1
             else:
-                s[w]["rcvWon"] += 1
+                two[w]["rcvWon"] += 1
             run = run + 1 if w == runner else 1
             runner = w
-            s[w]["run"] = max(s[w]["run"], run)
+            two[w]["run"] = max(two[w]["run"], run)
     return s
 
 
@@ -292,23 +309,23 @@ def main():
 
     with open(work / "points.csv", "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
-        w.writerow(["ゲーム", "点", "時刻", "取った人", names[0], names[1], "サーブ", "動画の秒", "ラリーの始まり", "ラリーの秒数",
+        w.writerow(["ゲーム", "点", "時刻", "取った人", *names, "サーブ", "動画の秒", "ラリーの始まり", "ラリーの秒数",
                     "押した時刻（直す前）"])
         for g in games:
+            two = [names[i] for i in g["players"]]
             for k, p in enumerate(g["points"], 1):
-                w.writerow([g["index"] + 1, k, p["at"].astimezone(JST).strftime("%H:%M:%S"), names[p["winner"]],
-                            p["scores"][0], p["scores"][1], names[p["server"]],
+                w.writerow([g["index"] + 1, k, p["at"].astimezone(JST).strftime("%H:%M:%S"), two[p["winner"]],
+                            *(p["scores"][g["players"].index(i)] if i in g["players"] else "" for i in range(len(names))),
+                            two[p["server"]],
                             "" if p["vt"] is None else f"{p['vt']:.1f}",
                             f"{p['rally']['start']:.1f}" if p.get("rally") else "",
                             f"{p['rally']['end'] - p['rally']['start']:.1f}" if p.get("rally") else "",
                             p["tapped_at"].astimezone(JST).strftime("%H:%M:%S") if "tapped_at" in p else ""])
 
     for g in games:
-        # スコアボードの左にいる人。ゲームごとにエンドを替える（連続形式。最終ゲームの途中の交代はない）
-        first_left = log["config"]["firstLeft"]
-        board_left = first_left if g["index"] % 2 == 0 else 1 - first_left
         # スコアボードの画面は選手の方を向くので、そばに置いたカメラからは左右が逆に見える（2026-11-20・11-27 で確認）
-        g["video_left"] = board_left if args.camera_facing_board else 1 - board_left
+        # （ゲームマッチの最終ゲームの途中の交代は考えていない）
+        g["video_left"] = g["left"] if args.camera_facing_board else 1 - g["left"]
     write_page(out, index["id"], names, log, games)
     if args.viewer:
         write_viewer(args.viewer)
@@ -325,10 +342,12 @@ def work_dir(out: Path) -> Path:
 
 def write_page(out: Path, session_id: str, names: list[str], log: dict, games: list[dict]):
     started = apple_time(log["startedAt"]).astimezone(JST)
-    won = [sum(1 for g in games if g["winner"] == p) for p in range(2)]
-    st = stats(games)
+    st = stats(games, len(names))
+    won = [s["games"] for s in st]
     data = [{
         "n": g["index"] + 1,
+        # このゲームの2人（names の番号）。w・vl・sv・winner はこの2人の中での 0 / 1
+        "pl": g["players"],
         "video": g["video"],
         # 動画を読む前にシークバーを描くための長さ（秒）
         "dur": round(g["duration"], 2) if g.get("duration") else None,
@@ -349,15 +368,23 @@ def write_page(out: Path, session_id: str, names: list[str], log: dict, games: l
         return f"{round(100 * a / b)}%" if b else "—"
 
     def row(label, f):
-        return f"<tr><th>{label}</th>" + "".join(f"<td>{f(i)}</td>" for i in range(2)) + "</tr>"
+        return f"<tr><th>{label}</th>" + "".join(f"<td>{f(i)}</td>" for i in range(len(names))) + "</tr>"
+
+    # 色は2人のときだけ人ごとに決まる（3人以上ではゲームごとに替わる）
+    rotating = len(names) > 2
+    heads = "".join(f"<th class='{'' if rotating else 'ab'[i]}'>{html.escape(n)}</th>" for i, n in enumerate(names))
+
+    def pair_label(g: dict) -> str:
+        if not rotating:
+            return ""
+        return "<td>" + " 対 ".join(html.escape(names[i]) for i in g["players"]) + "</td>"
 
     first, last = games[0]["points"][0]["at"], games[-1]["points"][-1]["at"]
     rally_lengths = [p["rally"]["length"] for g in games for p in g["points"] if p.get("rally")]
     rows = (
         f"<p class='muted'>{len(games)}ゲーム・{sum(len(g['points']) for g in games)}点・"
         f"{round((last - first).total_seconds() / 60)}分</p>"
-        f"<table class='stats'><thead><tr><th></th><th class='a'>{html.escape(names[0])}</th>"
-        f"<th class='b'>{html.escape(names[1])}</th></tr></thead><tbody>"
+        f"<table class='stats'><thead><tr><th></th>{heads}</tr></thead><tbody>"
         + row("ゲーム", lambda i: st[i]["games"])
         + row("得点", lambda i: st[i]["points"])
         + row("サーブで取った", lambda i: f"{pct(st[i]['srvWon'], st[i]['srvAll'])} <small>{st[i]['srvWon']}/{st[i]['srvAll']}</small>")
@@ -366,9 +393,9 @@ def write_page(out: Path, session_id: str, names: list[str], log: dict, games: l
         + row("最大リード", lambda i: st[i]["lead"])
         + row(f"{CLOSE_FROM}-{CLOSE_FROM}以降", lambda i: st[i]["closeWon"])
         + "</tbody></table>"
-        + "<table class='stats'><thead><tr><th></th><th>スコア</th><th>時間</th></tr></thead><tbody>"
+        + f"<table class='stats'><thead><tr><th></th>{'<th></th>' if rotating else ''}<th>スコア</th><th>時間</th></tr></thead><tbody>"
         + "".join(
-            f"<tr><th>第{g['index'] + 1}ゲーム</th>"
+            f"<tr><th>第{g['index'] + 1}ゲーム</th>{pair_label(g)}"
             f"<td class='{'' if g['winner'] is None else 'ab'[g['winner']]}'>{g['points'][-1]['scores'][0]} - {g['points'][-1]['scores'][1]}</td>"
             f"<td>{round(((g['end'] or g['points'][-1]['at']) - g['points'][0]['at']).total_seconds() / 60)}分</td></tr>"
             for g in games)

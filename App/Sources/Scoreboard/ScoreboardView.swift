@@ -9,6 +9,8 @@ import UIKit
 /// 画面の左右 = 台の側から画面を見たときの2人の立ち位置。エンドチェンジのたびに入れ替わる。
 struct ScoreboardView: View {
     let onChangeRole: () -> Void
+    /// 見本（起動引数 `-demo`）で、はじめから開いておく画面。
+    var demoSheet: Sheet?
 
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
@@ -32,9 +34,12 @@ struct ScoreboardView: View {
     @AppStorage(MicPick.storageKey) private var micPick = MicPick.both.rawValue
     /// 声でも受け付ける得点以外の操作（キーをカンマ区切り）。誤反応しやすいので既定は「次のゲーム」だけ。
     @AppStorage("voice.operations") private var voiceOperationsRaw = "nextGame"
+    @AppStorage(Rotation.storageKey) private var rotation = Rotation.even
 
     enum Sheet: Identifiable {
         case newSession, players, history, settings, design
+        /// 台に立つ2人を替える。
+        case lineup
         /// いまの記録の録画の一覧（撮れているかの確認）。
         case clips
         /// 記録を終えた直後の結果。
@@ -47,6 +52,7 @@ struct ScoreboardView: View {
             case .history: return "history"
             case .settings: return "settings"
             case .design: return "design"
+            case .lineup: return "lineup"
             case .clips: return "clips"
             case .result(let record): return "result-\(record.id)"
             }
@@ -93,6 +99,7 @@ struct ScoreboardView: View {
             switch s {
             case .newSession: NewSessionView { players, config in model.start(players: players, config: config) }
             case .players: NavigationStack { PlayersView() }
+            case .lineup: LineupSheet(model: model)
             case .history: NavigationStack { HistoryView() }
             case .result(let record):
                 NavigationStack {
@@ -125,6 +132,7 @@ struct ScoreboardView: View {
             UIApplication.shared.isIdleTimerDisabled = true
             model.attach(context)
             applySettings()
+            if let demoSheet { sheet = demoSheet }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.resumeOrSplit() }
@@ -148,6 +156,12 @@ struct ScoreboardView: View {
                         .foregroundStyle(.green)
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
+                    if let next = model.suggestedLineup {
+                        Text("次 \(model.roster[next.players[next.firstLeft]]) - \(model.roster[next.players[1 - next.firstLeft]])")
+                            .font(.headline)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                    }
                 } else if state.switchedEndsMidGame, max(state.scores[0], state.scores[1]) == 5 {
                     Text("エンドチェンジ")
                         .font(.headline)
@@ -181,6 +195,9 @@ struct ScoreboardView: View {
                 Button { sheet = .settings } label: { Label("設定", systemImage: "gearshape") }
                 if model.state != nil {
                     Divider()
+                    if model.canChangePlayers {
+                        Button { sheet = .lineup } label: { Label("選手交代", systemImage: "arrow.triangle.swap") }
+                    }
                     Button(role: .destructive) {
                         // メニューが閉じきってから出す（閉じる途中だと出ない）
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { showEndConfirm = true }
@@ -229,6 +246,9 @@ struct ScoreboardView: View {
                 // 途中で切り上げて次へ（0-0 のままでは進めない）
                 barButton("次のゲーム", "forward.fill", voice: .nextGame) { model.handle(.nextGame, source: .tap) }
                     .disabled(state.scores == [0, 0])
+            }
+            if model.roster.count > 2 {
+                barButton("選手交代", "arrow.triangle.swap", voice: nil) { sheet = .lineup }
             }
             barButton("入れ替え", "arrow.left.arrow.right", voice: .swapEnds) { model.swapEnds() }
             barButton("リセット", "arrow.counterclockwise", voice: .resetGame) { model.handle(.resetGame, source: .tap) }
@@ -325,7 +345,7 @@ struct ScoreboardView: View {
 
     private var settingsKey: [String] {
         [String(soundEnabled), String(volume), callStyle, leftWord, rightWord, String(deadTime),
-         String(silenceMs), String(instantMode), String(recordsAudio), String(taskHint), micMode, micPick, voiceOperationsRaw]
+         String(silenceMs), String(instantMode), String(recordsAudio), String(taskHint), micMode, micPick, voiceOperationsRaw, rotation.rawValue]
     }
 
     private func applySettings() {
@@ -334,6 +354,7 @@ struct ScoreboardView: View {
         model.callStyle = CallStyle(rawValue: callStyle) ?? .side
         model.customWords = (leftWord, rightWord)
         model.voiceOperations = voiceOperations
+        model.rotation = rotation
         model.listener.gate.deadTime = deadTime
         model.listener.silenceInterval = .milliseconds(silenceMs)
         model.listener.instantMode = instantMode

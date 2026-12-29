@@ -42,7 +42,7 @@ jobs:
       - name: 撮る
         run: |
           mkdir -p shots
-          for s in playing gameWon result deviceLog; do
+          for s in playing gameWon result deviceLog rotation lineup newSession rotationResult; do
             xcrun simctl terminate "$UDID" com.rou39.ttlog || true
             xcrun simctl launch "$UDID" com.rou39.ttlog -demo "$s" -AppleLanguages "(ja)" -AppleLocale ja_JP
             sleep 8

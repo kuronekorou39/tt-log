@@ -195,14 +195,15 @@ final class CameraController: ObservableObject {
         let marks = s.points.map {
             CameraSessionIndex.Mark(winner: $0.winner, at: client.localDate(fromRemote: $0.at), scores: $0.scores)
         }
-        let game = CameraSessionIndex.Game(gameIndex: s.gameIndex, points: marks, finished: s.phase != .playing)
+        let game = CameraSessionIndex.Game(gameIndex: s.gameIndex, points: marks, finished: s.phase != .playing,
+                                           playerNames: s.playerNames)
         if let i = index.games.firstIndex(where: { $0.gameIndex == s.gameIndex }) {
             guard index.games[i] != game else { return }
             index.games[i] = game
         } else {
             index.games.append(game)
         }
-        index.playerNames = s.playerNames
+        index.playerNames += s.playerNames.filter { !index.playerNames.contains($0) }
         index.clockOffsetMs = client.clockOffsetMs
         library.save(index)
     }

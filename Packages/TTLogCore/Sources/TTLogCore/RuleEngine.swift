@@ -5,6 +5,7 @@
 /// 取り消しは「最後の操作を列から外して導き直す」だけで済む。
 ///
 /// 選手は試合の中での番号（0 / 1）で扱う。誰が 0 番かは試合の記録側が持つ。
+/// 3人以上で回すときは、台に立つ2人を `Lineup` で替える。0 / 1 はそのときの2人を指す。
 
 public enum MatchFormat: Hashable, Codable, Sendable {
     /// 1ゲームずつ、終わりを決めずに続ける（既定）。
@@ -29,17 +30,62 @@ public struct MatchConfig: Hashable, Codable, Sendable {
     }
 }
 
+/// 台に立つ2人と、その2人での始め方。3人以上で回すときに使う。
+public struct Lineup: Hashable, Codable, Sendable {
+    /// 選手0・選手1 が、記録の参加者の何番目か。
+    public var players: [Int]
+    /// 最初にサーブする選手（0 / 1）。
+    public var firstServer: Int
+    /// 画面の左側にいる選手（0 / 1）。
+    public var firstLeft: Int
+
+    public init(players: [Int], firstServer: Int, firstLeft: Int) {
+        self.players = players
+        self.firstServer = firstServer
+        self.firstLeft = firstLeft
+    }
+
+    var isValid: Bool {
+        players.count == 2 && players[0] != players[1] && players.allSatisfy { $0 >= 0 }
+            && (0...1).contains(firstServer) && (0...1).contains(firstLeft)
+    }
+}
+
 public enum MatchEvent: Hashable, Codable, Sendable {
     case point(winner: Int)
     /// 次のゲームを始める。ゲームの途中でも進められる（そのゲームは勝者なしで残る）。
     case startNextGame
     /// いまのゲームの得点を 0-0 に戻す（終わったゲームなら、終わる前に戻す）。
     case resetGame
+    /// 台に立つ2人を替えて、次のゲームを始める。
+    case startNextGameWith(lineup: Lineup)
+    /// いまのゲームの2人を直す（得点はそのまま）。
+    case changePlayers(lineup: Lineup)
+
+    /// 2人を替える操作なら、その2人。
+    public internal(set) var lineup: Lineup? {
+        get {
+            switch self {
+            case .startNextGameWith(let l), .changePlayers(let l): return l
+            case .point, .startNextGame, .resetGame: return nil
+            }
+        }
+        set {
+            guard let newValue else { return }
+            switch self {
+            case .startNextGameWith: self = .startNextGameWith(lineup: newValue)
+            case .changePlayers: self = .changePlayers(lineup: newValue)
+            case .point, .startNextGame, .resetGame: break
+            }
+        }
+    }
 }
 
 public struct GameResult: Hashable, Codable, Sendable {
     public let scores: [Int]
     public let winner: Int
+    /// 選手0・選手1 が、記録の参加者の何番目か。
+    public internal(set) var players = [0, 1]
 }
 
 public struct MatchState: Hashable, Sendable {
@@ -57,6 +103,8 @@ public struct MatchState: Hashable, Sendable {
     public internal(set) var scores = [0, 0]
     public internal(set) var phase = Phase.playing
     public internal(set) var finishedGames: [GameResult] = []
+    /// 選手0・選手1 が、記録の参加者の何番目か。
+    public internal(set) var players = [0, 1]
     /// 画面の左側にいる選手。
     public internal(set) var left: Int
     /// いまのサーバー。ゲーム中でなければ nil。
@@ -64,13 +112,43 @@ public struct MatchState: Hashable, Sendable {
     /// 最終ゲームの途中（5点）でエンドを入れ替えたか。
     public internal(set) var switchedEndsMidGame = false
 
+    /// いまの2人になってからの始め方と、そのゲームの番号。
+    private(set) var firstServer: Int
+    private(set) var firstLeft: Int
+    private var firstGameIndex = 0
+
+    /// いまの2人の間で取ったゲームの数。
     public var gamesWon: [Int] {
-        [0, 1].map { p in finishedGames.filter { $0.winner == p }.count }
+        [0, 1].map { p in
+            finishedGames.filter {
+                $0.players[$0.winner] == players[p] && $0.players[1 - $0.winner] == players[1 - p]
+            }.count
+        }
     }
 
     init(config: MatchConfig) {
         left = config.firstLeft
         server = config.firstServer
+        firstServer = config.firstServer
+        firstLeft = config.firstLeft
+    }
+
+    /// いまのゲームで最初にサーブした選手。ゲームごとに入れ替わる。
+    var gameFirstServer: Int {
+        (gameIndex - firstGameIndex) % 2 == 0 ? firstServer : 1 - firstServer
+    }
+
+    /// いまのゲームを始めたときに左側にいた選手。エンドはゲームごとに入れ替える。
+    var gameFirstLeft: Int {
+        (gameIndex - firstGameIndex) % 2 == 0 ? firstLeft : 1 - firstLeft
+    }
+
+    mutating func apply(_ lineup: Lineup) {
+        players = lineup.players
+        firstServer = lineup.firstServer
+        firstLeft = lineup.firstLeft
+        firstGameIndex = gameIndex
+        left = lineup.firstLeft
     }
 }
 
@@ -99,7 +177,7 @@ public enum RuleEngine {
             }
 
             if s.scores[w] >= config.pointsToWin, s.scores[w] - s.scores[1 - w] >= 2 {
-                s.finishedGames.append(GameResult(scores: s.scores, winner: w))
+                s.finishedGames.append(GameResult(scores: s.scores, winner: w, players: s.players))
                 s.server = nil
                 if case .bestOf(let n) = config.format, s.gamesWon[w] >= n / 2 + 1 {
                     s.phase = .matchOver(winner: w)
@@ -107,10 +185,10 @@ public enum RuleEngine {
                     s.phase = .gameOver(winner: w)
                 }
             } else {
-                s.server = server(gameIndex: s.gameIndex, scores: s.scores, config: config)
+                s.server = server(first: s.gameFirstServer, scores: s.scores, config: config)
             }
 
-        case .startNextGame:
+        case .startNextGame, .startNextGameWith:
             // 途中で切り上げて次へ進んでもよい（練習で多い）。0-0 のままと、ゲームマッチ終了後は進めない
             switch s.phase {
             case .gameOver: break
@@ -121,9 +199,12 @@ public enum RuleEngine {
             s.scores = [0, 0]
             s.phase = .playing
             s.switchedEndsMidGame = false
-            // エンドはゲームごとに入れ替える
-            s.left = s.gameIndex % 2 == 0 ? config.firstLeft : 1 - config.firstLeft
-            s.server = server(gameIndex: s.gameIndex, scores: s.scores, config: config)
+            s.left = s.gameFirstLeft
+            if let lineup = event.lineup {
+                guard allows(lineup, config) else { return nil }
+                s.apply(lineup)
+            }
+            s.server = server(first: s.gameFirstServer, scores: s.scores, config: config)
 
         case .resetGame:
             guard s.scores != [0, 0] else { return nil }
@@ -131,10 +212,24 @@ public enum RuleEngine {
             s.scores = [0, 0]
             s.phase = .playing
             s.switchedEndsMidGame = false
-            s.left = s.gameIndex % 2 == 0 ? config.firstLeft : 1 - config.firstLeft
-            s.server = server(gameIndex: s.gameIndex, scores: s.scores, config: config)
+            s.left = s.gameFirstLeft
+            s.server = server(first: s.gameFirstServer, scores: s.scores, config: config)
+
+        case .changePlayers(let lineup):
+            guard allows(lineup, config) else { return nil }
+            s.apply(lineup)
+            if s.phase == .playing {
+                s.server = server(first: s.gameFirstServer, scores: s.scores, config: config)
+            } else {
+                s.finishedGames[s.finishedGames.count - 1].players = lineup.players
+            }
         }
         return s
+    }
+
+    /// 2人を替えられるのは連続形式だけ（ゲームマッチは同じ2人で数えるため）。
+    private static func allows(_ lineup: Lineup, _ config: MatchConfig) -> Bool {
+        config.format == .continuous && lineup.isValid
     }
 
     /// 最終ゲームでエンドを入れ替える点数。
@@ -146,9 +241,7 @@ public enum RuleEngine {
     }
 
     /// サーブは2本ごとに交代。デュース（10-10）以降は1本ごとに交代。
-    /// 各ゲームの最初のサーバーは、前のゲームの最初のサーバーと逆になる。
-    static func server(gameIndex: Int, scores: [Int], config: MatchConfig) -> Int {
-        let first = gameIndex % 2 == 0 ? config.firstServer : 1 - config.firstServer
+    static func server(first: Int, scores: [Int], config: MatchConfig) -> Int {
         let played = scores[0] + scores[1]
         let deucePoints = (config.pointsToWin - 1) * 2
         let changes = played < deucePoints ? played / 2 : deucePoints / 2 + (played - deucePoints)

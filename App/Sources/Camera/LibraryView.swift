@@ -21,7 +21,7 @@ struct LibraryView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(index.startedAt, format: .dateTime.year().month().day().hour().minute())
                             .font(.headline)
-                        Text("\(index.name(0)) 対 \(index.name(1))　録画 \(index.clips.count) 本")
+                        Text("\(index.title)　録画 \(index.clips.count) 本")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -90,7 +90,7 @@ private struct SessionClipsView: View {
                 }
             }
         }
-        .navigationTitle("\(index.name(0)) 対 \(index.name(1))")
+        .navigationTitle(index.title)
         .pcPairSheet()
     }
 
@@ -165,7 +165,7 @@ private struct ClipPlayerView: View {
                             }
                             Text("\(mark.scores[0]) - \(mark.scores[1])")
                                 .font(.headline.monospacedDigit())
-                            Text(index.name(mark.winner))
+                            Text(index.name(mark.winner, inGame: entry.gameIndex))
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Text(offsetText(mark)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)

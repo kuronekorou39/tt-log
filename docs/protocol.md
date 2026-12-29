@@ -43,6 +43,7 @@ WebSocket のテキストメッセージ1つに JSON を1つ入れる。`type` �
 | 項目 | 意味 |
 |---|---|
 | sessionId | 記録の ID。試合をしていないときは null |
+| playerNames | いま台にいる2人の名前（選手の番号順）。3人以上で回すときは、ゲームごとに替わる |
 | phase | `idle`（試合なし）／`playing`／`gameOver`（次のゲーム待ち）／`matchOver` |
 | gameIndex | いまのゲームの番号（0 始まり） |
 | scores | いまのゲームの得点（選手の番号順） |

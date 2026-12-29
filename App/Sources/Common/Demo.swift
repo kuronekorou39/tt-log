@@ -7,6 +7,8 @@ import TTLogCore
 /// データはメモリ上だけに置くので、端末の記録には触れない。
 enum DemoScreen: String {
     case playing, gameWon, result, deviceLog
+    /// 3人で回しているとき。
+    case rotation, lineup, newSession, rotationResult
 
     static var current: DemoScreen? {
         let args = ProcessInfo.processInfo.arguments
@@ -24,7 +26,13 @@ struct DemoView: View {
         switch screen {
         case .playing, .gameWon:
             ScoreboardView(onChangeRole: {})
-        case .result:
+        case .rotation:
+            ScoreboardView(onChangeRole: {})
+        case .lineup:
+            ScoreboardView(onChangeRole: {}, demoSheet: .lineup)
+        case .newSession:
+            ScoreboardView(onChangeRole: {}, demoSheet: .newSession)
+        case .result, .rotationResult:
             NavigationStack {
                 if let session = sessions.first {
                     SessionDetailView(session: session)
@@ -55,6 +63,11 @@ enum Demo {
         case .gameWon: insertSession(players, games: [[11, 7], [9, 11]], ended: false, into: context)
         case .result: insertSession(players, games: [[11, 7], [9, 11], [11, 5], [11, 8]], ended: true, into: context)
         case .deviceLog: break
+        case .rotation, .lineup: insertRotation(players, ended: false, into: context)
+        case .rotationResult: insertRotation(players, ended: true, into: context)
+        case .newSession:
+            context.insert(PlayerRecord(name: "そら", callName: "そら"))
+            UserDefaults.standard.set(players.map(\.id.uuidString).joined(separator: ","), forKey: "newSession.players")
         }
         try? context.save()
         return container
@@ -72,6 +85,29 @@ enum Demo {
             for (i, winner) in pointOrder(target, seed: g).enumerated() {
                 t += 15 + Double((g * 7 + i * 13) % 25)
                 _ = log.append(.point(winner: winner), at: t, source: i % 6 == 5 ? .tap : .voice)
+            }
+        }
+        let record = SessionRecord(players: players, log: log)
+        if ended { record.endedAt = t + 30 }
+        context.insert(record)
+    }
+
+    /// 3人で順番に回した記録。
+    private static func insertRotation(_ pair: [PlayerRecord], ended: Bool, into context: ModelContext) {
+        let players = pair + [PlayerRecord(name: "そら", callName: "そら")]
+        context.insert(players[2])
+        let games = [[11, 7], [9, 11], [11, 8], [6, 11]]
+        let start = Date().addingTimeInterval(-Double(games.count) * 600)
+        var log = SessionLog(config: MatchConfig(), startedAt: start)
+        var t = start
+        for (g, target) in games.enumerated() {
+            if g > 0, let next = log.nextLineup(participants: Array(players.indices), rotation: .even) {
+                t += 90
+                _ = log.append(.startNextGameWith(lineup: next), at: t, source: .tap)
+            }
+            for (i, winner) in pointOrder(target, seed: g).enumerated() {
+                t += 15 + Double((g * 7 + i * 13) % 25)
+                _ = log.append(.point(winner: winner), at: t, source: .voice)
             }
         }
         let record = SessionRecord(players: players, log: log)

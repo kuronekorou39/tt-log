@@ -12,6 +12,10 @@ final class ScoreboardModel: ObservableObject {
     @Published private(set) var players: [PlayerRecord] = []
     /// 「戻す」で取り消した操作（新しい操作をしたら捨てる）。
     @Published private(set) var redoStack: [TimedEvent] = []
+    /// 休んでいる人（参加者の番号）。次の2人を決めるときに飛ばす。
+    @Published private(set) var resting: Set<Int> = []
+    /// 3人以上で回すときの、次の2人の決め方。
+    @Published var rotation = Rotation.even
 
     let server = PeerServer()
     let listener = SpeechListener()
@@ -62,7 +66,7 @@ final class ScoreboardModel: ObservableObject {
     }
 
     func start(players: [PlayerRecord], config: MatchConfig) {
-        guard let context, players.count == 2 else { return }
+        guard let context, players.count >= 2 else { return }
         if session != nil { end() }
         let record = SessionRecord(players: players, log: SessionLog(config: config, startedAt: Date()))
         context.insert(record)
@@ -81,6 +85,7 @@ final class ScoreboardModel: ObservableObject {
         log = nil
         state = nil
         players = []
+        setResting([])
         refresh()
         return session
     }
@@ -105,7 +110,8 @@ final class ScoreboardModel: ObservableObject {
             redo()
             return
         case .nextGame:
-            guard log.append(.startNextGame, at: now, source: source) else {
+            let next = suggestedLineup.map { MatchEvent.startNextGameWith(lineup: $0) } ?? .startNextGame
+            guard log.append(next, at: now, source: source) else {
                 playTone(.rejected)
                 return
             }
@@ -152,6 +158,67 @@ final class ScoreboardModel: ObservableObject {
         commit(log, keepRedo: true)
     }
 
+    // MARK: - 3人以上で回す
+
+    /// 参加者全員の名前。
+    var roster: [String] { session?.playerNames ?? [] }
+
+    /// 出られる人（参加者の番号）。
+    var activePlayers: [Int] { roster.indices.filter { !resting.contains($0) } }
+
+    /// ゲームマッチは同じ2人で数えるので、途中で替えられない。
+    var canChangePlayers: Bool { log?.config.format == .continuous }
+
+    /// 次のゲームで替わる2人。替わらないなら nil。
+    var suggestedLineup: Lineup? { log?.nextLineup(participants: activePlayers, rotation: rotation) }
+
+    /// 台に立つ2人を、画面の左右で決める。
+    /// - Parameter forNextGame: 次のゲームを始めるか。false なら、いま出ているゲームの2人を直す。
+    func changePlayers(left: Int, right: Int, forNextGame: Bool) {
+        guard var log, let state else { return }
+        // 画面を開いている間に声で次のゲームへ進んでいたら、そのゲームの2人を替える
+        let startsNext = forNextGame && !(state.phase == .playing && state.scores == [0, 0])
+        if !startsNext, state.players[state.left] == left, state.players[1 - state.left] == right { return }
+        let lineup = log.lineup(left: left, right: right, forNextGame: startsNext)
+        let event: MatchEvent = startsNext ? .startNextGameWith(lineup: lineup) : .changePlayers(lineup: lineup)
+        guard log.append(event, at: Date(), source: .tap) else {
+            playTone(.rejected)
+            return
+        }
+        playTone(startsNext ? .nextGame : .confirm)
+        commit(log)
+    }
+
+    /// 途中から来た人を参加者に加える。
+    func addPlayer(_ player: PlayerRecord) {
+        guard let session, !session.playerIDs.contains(player.id) else { return }
+        session.playerIDs.append(player.id)
+        session.playerNames.append(player.name)
+        players.append(player)
+        try? context?.save()
+    }
+
+    func setResting(_ player: Int, _ isResting: Bool) {
+        setResting(isResting ? resting.union([player]) : resting.subtracting([player]))
+    }
+
+    private static let restingKey = "lineup.resting"
+
+    /// 休んでいる人は、アプリを開き直しても残るよう記録の ID と一緒に覚える。
+    private func setResting(_ players: Set<Int>) {
+        resting = players
+        let stored = session.map { ["session": $0.id.uuidString, "players": players.sorted()] as [String: Any] }
+        UserDefaults.standard.set(stored, forKey: Self.restingKey)
+    }
+
+    private func loadResting(_ record: SessionRecord) {
+        let stored = UserDefaults.standard.dictionary(forKey: Self.restingKey)
+        let isSame = stored?["session"] as? String == record.id.uuidString
+        resting = isSame ? Set(stored?["players"] as? [Int] ?? []) : []
+    }
+
+    // MARK: -
+
     /// 口で言ったスコア（「ななきゅう」など）を反映する。受け付けたら説明を返す。
     private func handleScoreCall(_ reading: String) -> String? {
         guard var log else { return nil }
@@ -182,9 +249,10 @@ final class ScoreboardModel: ObservableObject {
         return [0, 1].map { callStyle.tag(for: $0, left: state.left, customWords: customWords) }
     }
 
-    /// 画面に出す名前。
+    /// 画面に出す名前（いま台にいる選手0 / 1）。
     func name(_ player: Int) -> String {
-        if let session, player < session.playerNames.count { return session.playerNames[player] }
+        let index = state?.players[player] ?? player
+        if roster.indices.contains(index) { return roster[index] }
         return player == 0 ? "A" : "B"
     }
 
@@ -195,6 +263,7 @@ final class ScoreboardModel: ObservableObject {
         let ids = record.playerIDs
         let all = (try? context?.fetch(FetchDescriptor<PlayerRecord>())) ?? []
         players = ids.compactMap { id in all.first { $0.id == id } }
+        loadResting(record)
         commit(record.log, save: false)
     }
 
@@ -222,8 +291,9 @@ final class ScoreboardModel: ObservableObject {
         // （練習で、呼び名のモードにしていないのに名前で呼んで反応しないことが続いたため）
         let left = state?.left ?? 0
         let words: [[String]] = [0, 1].map { p in
-            [callStyle.tag(for: p, left: left, customWords: customWords).word]
-                + (p < players.count ? [players[p].callName] : [])
+            let index = state?.players[p] ?? p
+            return [callStyle.tag(for: p, left: left, customWords: customWords).word]
+                + (index < players.count ? [players[index].callName] : [])
         }
         listener.matcher = VoiceCommandMatcher(playerWords: words, operations: voiceOperations)
         listener.contextualStrings = SpeechListener.hints(callNames: words.flatMap { $0 })

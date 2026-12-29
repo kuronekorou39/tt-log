@@ -32,6 +32,8 @@ public struct GameTimeline: Hashable, Sendable {
 
     public let index: Int
     public let startedAt: Date
+    /// 選手0・選手1 が、記録の参加者の何番目か。
+    public internal(set) var players = [0, 1]
     /// 決着した時刻。続いているゲームは nil。
     public internal(set) var endedAt: Date?
     public internal(set) var points: [Point] = []
@@ -89,12 +91,25 @@ public struct SessionLog: Codable, Hashable, Sendable {
 
     /// いまのゲームのサーバーを入れ替える（最初のサーバーの設定を逆にする。以降のゲームも筋が通る）。
     public mutating func toggleServer() {
-        config.firstServer = 1 - config.firstServer
+        editOpening { $0.firstServer = 1 - $0.firstServer }
     }
 
     /// いまの左右を入れ替える（最初のエンドの設定を逆にする）。
     public mutating func swapEnds() {
-        config.firstLeft = 1 - config.firstLeft
+        editOpening { $0.firstLeft = 1 - $0.firstLeft }
+    }
+
+    /// いまの2人の始め方を直す。2人を替えていれば、替えたあとのゲームだけに効く。
+    private mutating func editOpening(_ edit: (inout Lineup) -> Void) {
+        if let i = events.lastIndex(where: { $0.event.lineup != nil }), var lineup = events[i].event.lineup {
+            edit(&lineup)
+            events[i].event.lineup = lineup
+        } else {
+            var lineup = Lineup(players: [0, 1], firstServer: config.firstServer, firstLeft: config.firstLeft)
+            edit(&lineup)
+            config.firstServer = lineup.firstServer
+            config.firstLeft = lineup.firstLeft
+        }
     }
 
     /// ゲームごとの経過（開始・終了時刻と各得点の時刻）。
@@ -114,10 +129,12 @@ public struct SessionLog: Codable, Hashable, Sendable {
                     games[games.count - 1].endedAt = e.at
                     games[games.count - 1].winner = w
                 }
-            case .startNextGame:
+            case .startNextGame, .startNextGameWith:
                 // 途中で切り上げたゲームは、ここを終わりの時刻にする（勝者はなし）
                 if games[games.count - 1].endedAt == nil { games[games.count - 1].endedAt = e.at }
-                games.append(GameTimeline(index: next.gameIndex, startedAt: e.at))
+                games.append(GameTimeline(index: next.gameIndex, startedAt: e.at, players: next.players))
+            case .changePlayers:
+                games[games.count - 1].players = next.players
             case .resetGame:
                 games[games.count - 1].points = []
                 games[games.count - 1].endedAt = nil
@@ -129,8 +146,10 @@ public struct SessionLog: Codable, Hashable, Sendable {
     }
 }
 
-/// 2人の得点の内訳（結果の画面と共有に使う）。
+/// 選手ごとの得点の内訳（結果の画面と共有に使う）。
 public struct PlayerStats: Hashable, Sendable {
+    public var gamesWon = 0
+    public var gamesLost = 0
     public var points = 0
     /// 自分がサーブしたラリーで取った点。
     public var servePointsWon = 0
@@ -146,30 +165,59 @@ public struct PlayerStats: Hashable, Sendable {
 }
 
 public extension Array where Element == GameTimeline {
-    /// 選手の番号順の内訳。
-    func playerStats() -> [PlayerStats] {
-        var stats = [PlayerStats(), PlayerStats()]
-        for game in self {
+    /// 参加者の番号順の内訳。
+    /// - Parameter count: 参加者の人数。
+    func playerStats(count: Int = 2) -> [PlayerStats] {
+        var stats = Array<PlayerStats>(repeating: PlayerStats(), count: count)
+        for game in self where game.players.allSatisfy({ $0 < count }) {
+            if let w = game.winner {
+                stats[game.players[w]].gamesWon += 1
+                stats[game.players[1 - w]].gamesLost += 1
+            }
             var runner = -1
             var run = 0
             for p in game.points {
-                let loser = 1 - p.winner
-                stats[p.winner].points += 1
+                let winner = game.players[p.winner]
+                let loser = game.players[1 - p.winner]
+                stats[winner].points += 1
                 if p.server == p.winner {
-                    stats[p.winner].servePointsWon += 1
-                    stats[p.winner].servePointsPlayed += 1
+                    stats[winner].servePointsWon += 1
+                    stats[winner].servePointsPlayed += 1
                     stats[loser].receivePointsPlayed += 1
                 } else {
-                    stats[p.winner].receivePointsWon += 1
-                    stats[p.winner].receivePointsPlayed += 1
+                    stats[winner].receivePointsWon += 1
+                    stats[winner].receivePointsPlayed += 1
                     stats[loser].servePointsPlayed += 1
                 }
-                run = p.winner == runner ? run + 1 : 1
-                runner = p.winner
-                stats[p.winner].longestRun = Swift.max(stats[p.winner].longestRun, run)
+                run = winner == runner ? run + 1 : 1
+                runner = winner
+                stats[winner].longestRun = Swift.max(stats[winner].longestRun, run)
             }
         }
         return stats
+    }
+}
+
+/// 2人の間で取ったゲームの数。
+public struct PairResult: Hashable, Sendable {
+    /// 参加者の番号（小さい順）。
+    public let players: [Int]
+    /// players の順の、取ったゲームの数。
+    public internal(set) var won = [0, 0]
+}
+
+public extension Array where Element == GameTimeline {
+    /// 組み合わせごとの勝ち負け。決着したゲームだけを数える。
+    func pairResults() -> [PairResult] {
+        var results: [PairResult] = []
+        for game in self {
+            guard let w = game.winner else { continue }
+            let pair = game.players.sorted()
+            let i = results.firstIndex { $0.players == pair } ?? results.count
+            if i == results.count { results.append(PairResult(players: pair)) }
+            results[i].won[game.players[w] == pair[0] ? 0 : 1] += 1
+        }
+        return results.sorted { $0.players.lexicographicallyPrecedes($1.players) }
     }
 }
 

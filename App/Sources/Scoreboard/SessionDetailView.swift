@@ -10,7 +10,8 @@ struct SessionDetailView: View {
     @ObservedObject private var clips = ClipReportStore.shared
 
     private var log: SessionLog { session.log }
-    private var names: [String] { [name(0), name(1)] }
+    /// 参加者全員の名前。
+    private var names: [String] { session.playerNames }
 
     var body: some View {
         let log = self.log
@@ -26,7 +27,19 @@ struct SessionDetailView: View {
             }
             if !games.isEmpty {
                 Section("内訳") {
-                    StatsTable(stats: games.playerStats(), names: names)
+                    StatsTable(stats: games.playerStats(count: names.count), names: names)
+                }
+                if names.count > 2 {
+                    Section("対戦") {
+                        ForEach(games.pairResults(), id: \.players) { pair in
+                            HStack(spacing: 12) {
+                                Text(names[pair.players[0]]).frame(maxWidth: .infinity, alignment: .trailing)
+                                Text("\(pair.won[0]) - \(pair.won[1])").bold().monospacedDigit()
+                                Text(names[pair.players[1]]).frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .lineLimit(1)
+                        }
+                    }
                 }
             }
             // カメラをつないで撮った記録だけ、録画の一覧を出す
@@ -37,7 +50,7 @@ struct SessionDetailView: View {
             }
             ForEach(games, id: \.index) { game in
                 Section {
-                    GameDetail(game: game, names: names)
+                    GameDetail(game: game, names: game.names(names))
                 } header: {
                     Text(gameTitle(game))
                 }
@@ -64,17 +77,15 @@ struct SessionDetailView: View {
         .pcPairSheet()
     }
 
-    private func name(_ player: Int) -> String {
-        player < session.playerNames.count ? session.playerNames[player] : (player == 0 ? "A" : "B")
-    }
-
     private func gameTitle(_ game: GameTimeline) -> String {
         var parts = ["第\(game.index + 1)ゲーム"]
+        let pair = game.names(names)
         if let last = game.points.last?.scores {
-            parts.append("\(last[0]) - \(last[1])")
+            let score = "\(last[0]) - \(last[1])"
+            parts.append(names.count > 2 ? "\(pair[0]) \(score) \(pair[1])" : score)
         }
         if let w = game.winner {
-            parts.append("\(name(w)) 勝ち")
+            parts.append("\(pair[w]) 勝ち")
         } else {
             parts.append("途中")
         }
@@ -104,16 +115,38 @@ private struct ResultHeader: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(session.startedAt, format: .dateTime.year().month().day().weekday().hour().minute())
                 .foregroundStyle(.secondary)
-            HStack(alignment: .firstTextBaseline, spacing: 16) {
-                Text(names[0]).font(.title.bold()).lineLimit(1)
-                Text("\(won[0]) - \(won[1])").font(.system(size: 44, weight: .bold, design: .rounded)).monospacedDigit()
-                Text(names[1]).font(.title.bold()).lineLimit(1)
+            if names.count > 2 {
+                Standings(log: log, names: names).font(.title2)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 16) {
+                    Text(names[0]).font(.title.bold()).lineLimit(1)
+                    Text("\(won[0]) - \(won[1])").font(.system(size: 44, weight: .bold, design: .rounded)).monospacedDigit()
+                    Text(names[1]).font(.title.bold()).lineLimit(1)
+                }
             }
             Text(log.config.format.title + (session.endedAt == nil ? "　記録中" : ""))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// 3人以上のときの、それぞれの勝ち負け。
+private struct Standings: View {
+    let log: SessionLog
+    let names: [String]
+
+    var body: some View {
+        let stats = log.games().playerStats(count: names.count)
+        Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 6) {
+            ForEach(Array(names.enumerated()), id: \.offset) { i, name in
+                GridRow {
+                    Text(name).bold().lineLimit(1)
+                    Text("\(stats[i].gamesWon)勝\(stats[i].gamesLost)敗").monospacedDigit()
+                }
+            }
+        }
     }
 }
 
@@ -125,8 +158,9 @@ private struct StatsTable: View {
         Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
             GridRow {
                 Text("")
-                Text(names[0]).bold().lineLimit(1)
-                Text(names[1]).bold().lineLimit(1)
+                ForEach(Array(names.enumerated()), id: \.offset) { _, name in
+                    Text(name).bold().lineLimit(1)
+                }
             }
             Divider()
             row("得点") { "\(stats[$0].points)" }
@@ -140,8 +174,7 @@ private struct StatsTable: View {
     private func row(_ title: String, _ value: @escaping (Int) -> String) -> some View {
         GridRow {
             Text(title).foregroundStyle(.secondary)
-            Text(value(0))
-            Text(value(1))
+            ForEach(names.indices, id: \.self) { Text(value($0)) }
         }
     }
 
@@ -208,26 +241,31 @@ private struct ResultCard: View {
     var body: some View {
         let won = log.state.gamesWon
         let games = log.games().filter { !$0.points.isEmpty }
-        let stats = games.playerStats()
+        let stats = games.playerStats(count: names.count)
         VStack(spacing: 16) {
             Text("卓球の記録　\(session.startedAt.formatted(.dateTime.year().month().day()))")
                 .font(.title3)
                 .foregroundStyle(.gray)
-            HStack(alignment: .firstTextBaseline, spacing: 24) {
-                Text(names[0]).font(.system(size: 34, weight: .bold)).lineLimit(1).minimumScaleFactor(0.5)
-                Text("\(won[0]) - \(won[1])").font(.system(size: 56, weight: .heavy, design: .rounded))
-                Text(names[1]).font(.system(size: 34, weight: .bold)).lineLimit(1).minimumScaleFactor(0.5)
+            if names.count > 2 {
+                Standings(log: log, names: names).font(.system(size: 28))
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 24) {
+                    Text(names[0]).font(.system(size: 34, weight: .bold)).lineLimit(1).minimumScaleFactor(0.5)
+                    Text("\(won[0]) - \(won[1])").font(.system(size: 56, weight: .heavy, design: .rounded))
+                    Text(names[1]).font(.system(size: 34, weight: .bold)).lineLimit(1).minimumScaleFactor(0.5)
+                }
             }
             VStack(spacing: 6) {
                 ForEach(games, id: \.index) { g in
                     let s = g.points.last?.scores ?? [0, 0]
+                    let pair = names.count > 2 ? g.names(names) : ["", ""]
                     HStack {
                         Text("第\(g.index + 1)ゲーム").foregroundStyle(.gray)
-                        Spacer()
+                        Text(pair[0]).lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
                         Text("\(s[0])").fontWeight(g.winner == 0 ? .heavy : .regular)
                         Text("-")
                         Text("\(s[1])").fontWeight(g.winner == 1 ? .heavy : .regular)
-                        Spacer()
+                        Text(pair[1]).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                         Text(g.winner == nil ? "途中" : "").foregroundStyle(.gray).frame(width: 40)
                     }
                     .font(.title3.monospacedDigit())
@@ -256,8 +294,9 @@ enum ResultText {
         var lines = ["卓球の記録 \(f.string(from: session.startedAt))", log.summary(names: names)]
         for g in log.games() where !g.points.isEmpty {
             if let last = g.points.last?.scores {
+                let pair = g.names(names)
                 let note = g.winner == nil ? "（途中）" : ""
-                lines.append("第\(g.index + 1)ゲーム \(names[0]) \(last[0]) - \(last[1]) \(names[1])\(note)")
+                lines.append("第\(g.index + 1)ゲーム \(pair[0]) \(last[0]) - \(last[1]) \(pair[1])\(note)")
             }
         }
         return lines.joined(separator: "\n")

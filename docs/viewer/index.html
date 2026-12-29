@@ -466,7 +466,6 @@ html:not(.wide) #facepop, html:not(.wide) #clippop { left:0; right:0; bottom:0; 
         <button id="rallyonly" class="tg" aria-label="試合をしているところだけ再生"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></svg><span class="lbl">試合だけ</span></button>
         <button id="score" class="tg" aria-label="動画の上の点数"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/></svg><span class="lbl">点数</span></button>
         <button class="tg nameshow" data-p="0"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span class="lbl"></span></button>
-        <button class="tg nameshow" data-p="1"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span class="lbl"></span></button>
         <button id="caps" class="tg" aria-label="字幕" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15h4M15 15h2M7 11h2M13 11h4"/></svg><span class="lbl">字幕</span></button>
         <button id="voice" class="tg" aria-label="胸元マイクの音" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg><span class="lbl">マイク</span></button>
         <button id="fullscreen" class="tg" aria-label="全画面"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg><span class="lbl">全画面</span></button>
@@ -771,13 +770,17 @@ const DATA = PAGE.data;
   const num = x => Number.isFinite(+x) ? +x : 0;
   const side = x => x === 1 ? 1 : 0;
   const pair = x => [num(x?.[0]), num(x?.[1])];
-  DATA.names = [String(DATA.names?.[0] ?? ''), String(DATA.names?.[1] ?? '')];
+  // 参加者全員の名前。ゲームごとの2人は g.pl（names の番号）で、点の w などはその2人の中での 0 / 1
+  DATA.names = (Array.isArray(DATA.names) ? DATA.names : []).map(n => String(n ?? ''));
+  while (DATA.names.length < 2) DATA.names.push('');
+  const player = (x, k) => Number.isInteger(x) && x >= 0 && x < DATA.names.length ? x : k;
   for (const g of DATA.games) {
     g.n = num(g.n);
     g.video = typeof g.video === 'string' ? g.video : null;
     g.voice = typeof g.voice === 'string' ? g.voice : null;
     g.dur = g.dur == null ? null : num(g.dur);
     g.vl = side(g.vl);
+    g.pl = [player(g.pl?.[0], 0), player(g.pl?.[1], 1)];
     g.winner = g.winner == null ? null : side(g.winner);
     g.final = pair(g.final);
     g.minutes = num(g.minutes);
@@ -885,14 +888,16 @@ function setGamesOpen(on) {
   if (on && sel) box.scrollTop += sel.getBoundingClientRect().top - box.getBoundingClientRect().top;
 }
 document.getElementById('gamesbar').onclick = () => setGamesOpen(!document.documentElement.classList.contains('gopen'));
+// 3人以上のときだけ、そのゲームの2人を出す
+const pairText = g => DATA.names.length > 2 ? g.pl.map(k => esc(DATA.names[k])).join(' 対 ') : '';
 function renderGames(mark) {
   const box = document.getElementById('games');
   const now = DATA.games[current], side = now.winner === null ? '' : now.winner === 0 ? 'a' : 'b';
-  document.getElementById('gamesnow').innerHTML = `<span>第${now.n}ゲーム</span><b class="${side}">${now.final[0]} - ${now.final[1]}</b>`;
+  document.getElementById('gamesnow').innerHTML = `<span>第${now.n}ゲーム ${pairText(now)}</span><b class="${side}">${now.final[0]} - ${now.final[1]}</b>`;
   box.innerHTML = DATA.games.map((g, i) => {
     const cls = g.winner === null ? '' : (g.winner === 0 ? 'a' : 'b');
     return `<button class="game ${i === current ? 'sel' : ''}" data-i="${i}">
-      <span class="no">第${g.n}ゲーム</span>
+      <span class="no">第${g.n}ゲーム${pairText(g) && `<br>${pairText(g)}`}</span>
       <span class="sc ${cls}">${g.final[0]} - ${g.final[1]}<small>${g.winner === null ? '途中' : g.minutes + '分'}</small></span>
       ${flowSVG(g, i, i === current ? mark : null)}
     </button>`;
@@ -966,7 +971,7 @@ function renderMarkers() {
     if (x - lastX[p.w] < label) m.classList.add('hide'); else lastX[p.w] = x;
     m.dataset.vt = p.vt;
     m.onclick = e => { e.stopPropagation(); if (starEdit) editTap(p.vt); else jump(p); };
-    m.onmouseenter = () => showTip(p.vt / d * seek.clientWidth, `${p.s[0]} - ${p.s[1]}　${DATA.names[p.w]}　${p.t}${p.fx ? '（時刻を推定）' : ''}`);
+    m.onmouseenter = () => showTip(p.vt / d * seek.clientWidth, `${p.s[0]} - ${p.s[1]}　${DATA.names[shown.pl[p.w]]}　${p.t}${p.fx ? '（時刻を推定）' : ''}`);
     m.onmouseleave = hideTip;
     seek.appendChild(m);
   });
@@ -1758,10 +1763,18 @@ function showScore() {
 document.getElementById('score').onclick = () => { scoreOn = !scoreOn; store.set('scoreOn', scoreOn ? '1' : '0'); showScore(); };
 showScore();
 // 点数に出す名前。伏せた人は P1・P2 にする。回をまたいで名前ごとに覚える
-const PLAIN_NAMES = ['P1', 'P2'];
 let hiddenNames = [];
 try { hiddenNames = JSON.parse(store.get('hiddenNames')) || []; } catch {}
-const scoreNames = () => DATA.names.map((n, k) => hiddenNames.includes(n) ? PLAIN_NAMES[k] : n);
+const scoreNames = () => DATA.games[current].pl.map(k => hiddenNames.includes(DATA.names[k]) ? `P${k + 1}` : DATA.names[k]);
+{
+  // 選手の人数分のボタン
+  const first = document.querySelector('.nameshow');
+  for (let k = DATA.names.length - 1; k > 0; k--) {
+    const b = first.cloneNode(true);
+    b.dataset.p = k;
+    first.after(b);
+  }
+}
 document.querySelectorAll('.nameshow').forEach(b => {
   const name = DATA.names[+b.dataset.p];
   b.querySelector('.lbl').textContent = name;
@@ -1984,7 +1997,7 @@ v.addEventListener('pause', showBar);
 
 // ---------- 顔を隠す ----------
 // 頭の位置は data/faces-gameNN.js（0.1秒ごと、続いている頭ごとに番号）。間は同じ番号どうしをなめらかにつなぐ
-// ラベル：p0・p1（選手）、x（その他）、off（隠さない）。ラベルごとに隠し方（なし・モザイク・文字）と文字を選ぶ
+// ラベル：p0・p1…（選手。names の番号）、x（その他）、off（隠さない）。ラベルごとに隠し方（なし・モザイク・文字）と文字を選ぶ
 // 設定と付け替えはこのブラウザに覚える
 const FACES = window.FACES || {};
 const HAS_FACES = Object.keys(FACES).length > 0;
@@ -1993,6 +2006,7 @@ const SET_KEY = `faceSet2-${DATA.id}`, LABEL_KEY = `faceLabels-${DATA.id}`;
 const faceSet = {
   p0: { mode: 'mosaic', text: '😀', tag: true, size: 'm' },
   p1: { mode: 'text', text: '😎', tag: false, size: 'l' },
+  ...Object.fromEntries(DATA.names.slice(2).map((_, k) => [`p${k + 2}`, { mode: 'mosaic', text: '🙂', tag: true, size: 'm' }])),
   x: { mode: 'mosaic', text: '🙂', tag: false, size: 'l' },
 };
 const SIZES = [['s', '小', 0.75], ['m', '中', 1], ['l', '大', 1.35]];
@@ -2000,7 +2014,9 @@ try { const saved = JSON.parse(store.get(SET_KEY)) || {}; for (const l in faceSe
 const anyFace = () => HAS_FACES && Object.values(faceSet).some(f => f.mode !== 'none' || f.tag);
 let faceLabels = {};
 try { faceLabels = JSON.parse(store.get(LABEL_KEY)) || {}; } catch {}
-const labelName = l => l === 'x' ? 'その他' : l === 'off' ? '隠さない' : DATA.names[+l[1]];
+const labelName = l => l === 'x' ? 'その他' : l === 'off' ? '隠さない' : DATA.names[+l.slice(1)];
+// 台の左右の人のラベル
+const sideLabel = (g, side) => `p${g.pl[side === 'L' ? g.vl : 1 - g.vl]}`;
 
 // 頭のつながりごとの左右の見立て（試合の外で使う。試合中はコマごとに labelAt で決める）。
 // 試合の外での位置から決め、試合の外に映っていなければ試合中の位置から。カメラのすぐ前は数えない
@@ -2031,9 +2047,7 @@ function sidesOf(g) {
 }
 function autoLabel(g, tid) {
   const side = FACES[g.n] ? sidesOf(g)[tid] : null;
-  if (side === 'L') return `p${g.vl}`;
-  if (side === 'R') return `p${1 - g.vl}`;
-  return 'x';
+  return side === 'L' || side === 'R' ? sideLabel(g, side) : 'x';
 }
 function labelOf(g, tid) { return faceLabels[`${g.n}-${tid}`] || autoLabel(g, tid); }
 // 映像の中の1つの頭のラベル。試合中は、その瞬間に台の左右どちらにいるかで決める
@@ -2078,7 +2092,7 @@ function labelAt(g, head, t, labels = faceLabels) {
   const fixed = labels[`${g.n}-${tid}`];
   if (fixed) return fixed;
   const side = frameSides(g)[`${Math.floor(t * FACES[g.n].fps)}-${tid}`];
-  if (side) return `p${side === 'L' ? g.vl : 1 - g.vl}`;
+  if (side) return sideLabel(g, side);
   return autoLabel(g, tid);
 }
 
@@ -2209,7 +2223,7 @@ new MutationObserver(() => document.getElementById('face').classList.toggle('ope
   .observe(facepop, { attributes: true, attributeFilter: ['hidden'] });
 const MODES = [['none', 'なし'], ['mosaic', 'モザイク'], ['text', '文字']];
 
-const LABELS = ['p0', 'p1', 'x', 'off'];
+const LABELS = [...DATA.names.map((_, k) => `p${k}`), 'x', 'off'];
 // 選んだところへ白い板がすべる切り替え。items は [値, 文字]
 function segmented(items, get, set) {
   const box = document.createElement('div');
@@ -2239,7 +2253,7 @@ function renderFaceList() {
   // ラベルごとの設定：名前の表示（目）、隠し方、大きさ
   const box = document.getElementById('facelabels');
   box.innerHTML = '';
-  ['p0', 'p1', 'x'].forEach(l => {
+  LABELS.filter(l => l !== 'off').forEach(l => {
     const set = faceSet[l];
     const save = () => { store.set(SET_KEY, JSON.stringify(faceSet)); showFaceMode(); };
     const card = document.createElement('div');
@@ -2248,7 +2262,7 @@ function renderFaceList() {
     const head = document.createElement('div');
     head.className = 'head';
     const name = document.createElement('div');
-    name.className = `name ${l === 'x' ? '' : 'ab'[+l[1]]}`;
+    name.className = `name ${l === 'x' || DATA.names.length > 2 ? '' : 'ab'[+l.slice(1)]}`;
     name.textContent = labelName(l);
     const eye = document.createElement('button');
     eye.className = 'eye';

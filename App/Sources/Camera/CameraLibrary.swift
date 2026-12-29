@@ -28,10 +28,13 @@ struct CameraSessionIndex: Codable, Identifiable, Hashable {
         var gameIndex: Int
         var points: [Mark]
         var finished: Bool
+        /// このゲームの2人。3人以上で回すとゲームごとに替わる。古い index.json には無いので省略可。
+        var playerNames: [String]?
     }
 
     var id: String
     var folderName: String
+    /// 台に立った人（出てきた順）。
     var playerNames: [String]
     var startedAt: Date
     var clips: [Clip] = []
@@ -41,8 +44,18 @@ struct CameraSessionIndex: Codable, Identifiable, Hashable {
 
     func game(_ index: Int) -> Game? { games.first { $0.gameIndex == index } }
 
-    func name(_ player: Int) -> String {
-        player < playerNames.count ? playerNames[player] : (player == 0 ? "A" : "B")
+    /// そのゲームの選手0 / 1 の名前。
+    func name(_ player: Int, inGame gameIndex: Int) -> String {
+        let names = game(gameIndex)?.playerNames ?? playerNames
+        return names.indices.contains(player) ? names[player] : (player == 0 ? "A" : "B")
+    }
+
+    var title: String {
+        switch playerNames.count {
+        case 0, 1: return "A 対 B"
+        case 2: return "\(playerNames[0]) 対 \(playerNames[1])"
+        default: return playerNames.joined(separator: "・")
+        }
     }
 }
 

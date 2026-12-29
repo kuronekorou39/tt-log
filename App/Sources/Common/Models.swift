@@ -54,6 +54,26 @@ final class SessionRecord {
     }
 }
 
+extension Rotation {
+    static let storageKey = "rotation"
+
+    var title: String {
+        switch self {
+        case .even: return "順番"
+        case .winnerStays: return "勝ち残り"
+        case .manual: return "手動"
+        }
+    }
+}
+
+extension GameTimeline {
+    /// このゲームの2人の名前（選手0、選手1 の順）。
+    /// - Parameter roster: 参加者全員の名前。
+    func names(_ roster: [String]) -> [String] {
+        zip(players, ["A", "B"]).map { i, fallback in roster.indices.contains(i) ? roster[i] : fallback }
+    }
+}
+
 extension MatchFormat {
     var title: String {
         switch self {
@@ -64,9 +84,14 @@ extension MatchFormat {
 }
 
 extension SessionLog {
-    /// 履歴や共有に使う1行の要約。例「3 - 2（11-7, 9-11, …）」
+    /// 履歴や共有に使う1行の要約。例「3 - 2（11-7, 9-11, …）」。3人以上なら「A 3勝1敗　B …」
     func summary(names: [String]) -> String {
         let games = self.games().filter { $0.winner != nil }
+        if names.count > 2 {
+            return zip(names, games.playerStats(count: names.count))
+                .map { "\($0) \($1.gamesWon)勝\($1.gamesLost)敗" }
+                .joined(separator: "　")
+        }
         let won = [0, 1].map { p in games.filter { $0.winner == p }.count }
         let scores = games.compactMap { $0.points.last?.scores }.map { "\($0[0])-\($0[1])" }
         let a = names.first ?? "A"

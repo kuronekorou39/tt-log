@@ -2,7 +2,7 @@ import SwiftData
 import SwiftUI
 import TTLogCore
 
-/// 新しい記録を始める。登録済みの選手から2人を選ぶ。
+/// 新しい記録を始める。登録済みの選手から、選んだ順に参加者を決める（最初の2人が第1ゲーム）。
 struct NewSessionView: View {
     let onStart: ([PlayerRecord], MatchConfig) -> Void
 
@@ -10,62 +10,51 @@ struct NewSessionView: View {
     @Query(filter: #Predicate<PlayerRecord> { !$0.isHidden }, sort: \PlayerRecord.createdAt)
     private var players: [PlayerRecord]
 
+    /// 選んだ順の選手の ID（カンマ区切り）。
+    @AppStorage("newSession.players") private var selectedRaw = ""
+    // 2人だけ選べた版（0.9 まで）の選択。初回だけ引き継ぐ
     @AppStorage("newSession.player0") private var player0Raw = ""
     @AppStorage("newSession.player1") private var player1Raw = ""
     @AppStorage("newSession.bestOf") private var bestOf = 0 // 0 = 1ゲームずつ続ける
+    @AppStorage(Rotation.storageKey) private var rotation = Rotation.even
     @State private var firstServer = 0
     @State private var firstLeft = 0
     @State private var showPlayers = false
 
-    private var player0: PlayerRecord? { players.first { $0.id.uuidString == player0Raw } }
-    private var player1: PlayerRecord? { players.first { $0.id.uuidString == player1Raw } }
-    private var canStart: Bool {
-        guard let player0, let player1 else { return false }
-        return player0.id != player1.id
+    private var selected: [PlayerRecord] {
+        selectedRaw.split(separator: ",").compactMap { id in players.first { $0.id.uuidString == id } }
     }
+
+    /// ゲームマッチは2人のときだけ。
+    private var isRotating: Bool { selected.count > 2 }
 
     var body: some View {
         NavigationStack {
             Form {
-                if players.count < 2 {
-                    Section {
-                        Text("選手を2人登録してください")
-                        Button("選手を登録する") { showPlayers = true }
-                    }
-                }
                 Section("選手") {
-                    Picker("選手1", selection: $player0Raw) {
-                        Text("選んでください").tag("")
-                        ForEach(players) { Text($0.name).tag($0.id.uuidString) }
-                    }
-                    Picker("選手2", selection: $player1Raw) {
-                        Text("選んでください").tag("")
-                        ForEach(players) { Text($0.name).tag($0.id.uuidString) }
-                    }
-                    if let player0, let player1, player0.id == player1.id {
-                        Text("別の選手を選んでください").foregroundStyle(.orange)
+                    ForEach(players) { playerRow($0) }
+                    Button("選手を登録する") { showPlayers = true }
+                }
+                if isRotating {
+                    Section("交代") { RotationPicker(rotation: $rotation) }
+                } else {
+                    Section("形式") {
+                        Picker("形式", selection: $bestOf) {
+                            Text("1ゲームずつ続ける").tag(0)
+                            Text("3ゲームマッチ").tag(3)
+                            Text("5ゲームマッチ").tag(5)
+                            Text("7ゲームマッチ").tag(7)
+                        }
+                        .pickerStyle(.segmented)
                     }
                 }
-                Section("形式") {
-                    Picker("形式", selection: $bestOf) {
-                        Text("1ゲームずつ続ける").tag(0)
-                        Text("3ゲームマッチ").tag(3)
-                        Text("5ゲームマッチ").tag(5)
-                        Text("7ゲームマッチ").tag(7)
+                if selected.count >= 2 {
+                    Section("第1ゲーム") {
+                        Picker("最初のサーブ", selection: $firstServer) { firstPair }
+                            .pickerStyle(.segmented)
+                        Picker("画面の左側", selection: $firstLeft) { firstPair }
+                            .pickerStyle(.segmented)
                     }
-                    .pickerStyle(.segmented)
-                }
-                Section("第1ゲーム") {
-                    Picker("最初のサーブ", selection: $firstServer) {
-                        Text(player0?.name ?? "選手1").tag(0)
-                        Text(player1?.name ?? "選手2").tag(1)
-                    }
-                    .pickerStyle(.segmented)
-                    Picker("画面の左側", selection: $firstLeft) {
-                        Text(player0?.name ?? "選手1").tag(0)
-                        Text(player1?.name ?? "選手2").tag(1)
-                    }
-                    .pickerStyle(.segmented)
                 }
             }
             .navigationTitle("新しい記録")
@@ -75,18 +64,48 @@ struct NewSessionView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("始める") {
-                        guard let player0, let player1 else { return }
-                        let format: MatchFormat = bestOf == 0 ? .continuous : .bestOf(bestOf)
-                        onStart([player0, player1], MatchConfig(format: format, firstServer: firstServer, firstLeft: firstLeft))
+                        let format: MatchFormat = bestOf == 0 || isRotating ? .continuous : .bestOf(bestOf)
+                        onStart(selected, MatchConfig(format: format, firstServer: firstServer, firstLeft: firstLeft))
                         dismiss()
                     }
-                    .disabled(!canStart)
+                    .disabled(selected.count < 2)
                 }
             }
             .sheet(isPresented: $showPlayers) {
                 NavigationStack { PlayersView() }
             }
+            .onAppear {
+                if selectedRaw.isEmpty, player0Raw != player1Raw {
+                    selectedRaw = [player0Raw, player1Raw].filter { !$0.isEmpty }.joined(separator: ",")
+                }
+            }
         }
+    }
+
+    @ViewBuilder private var firstPair: some View {
+        ForEach(Array(selected.prefix(2).enumerated()), id: \.offset) { i, player in
+            Text(player.name).tag(i)
+        }
+    }
+
+    private func playerRow(_ player: PlayerRecord) -> some View {
+        let order = selected.firstIndex { $0.id == player.id }
+        return Button {
+            var ids = selected.map(\.id)
+            if let order { ids.remove(at: order) } else { ids.append(player.id) }
+            selectedRaw = ids.map(\.uuidString).joined(separator: ",")
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: order.map { "\($0 + 1).circle.fill" } ?? "circle")
+                    .font(.title2)
+                    .foregroundStyle(order == nil ? Color.secondary : Color.accentColor)
+                Text(player.name).foregroundStyle(Color.primary)
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(order.map { "\($0 + 1)番目" } ?? "選んでいない")
     }
 }
 

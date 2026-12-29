@@ -99,6 +99,7 @@ public struct ScoreboardSnapshot: Codable, Hashable, Sendable {
 }
 
 public extension SessionLog {
+    /// - Parameter playerNames: 参加者全員の名前。カメラには、いま台にいる2人の名前だけを送る。
     func snapshot(sessionId: String, playerNames: [String], now: Date) -> ScoreboardSnapshot {
         let s = state
         let game = games().last
@@ -111,7 +112,7 @@ public extension SessionLog {
         return ScoreboardSnapshot(
             sessionId: sessionId,
             sessionStartedAt: startedAt.epochMilliseconds,
-            playerNames: playerNames,
+            playerNames: s.players.compactMap { playerNames.indices.contains($0) ? playerNames[$0] : nil },
             gameIndex: s.gameIndex,
             phase: phase,
             scores: s.scores,
