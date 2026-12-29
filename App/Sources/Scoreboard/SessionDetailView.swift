@@ -154,8 +154,11 @@ private struct StatsTable: View {
     let stats: [PlayerStats]
     let names: [String]
 
+    /// 4人からは横に収まらないので、割合を次の行に送って間を詰める。
+    private var isNarrow: Bool { names.count > 3 }
+
     var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
+        Grid(alignment: .leading, horizontalSpacing: isNarrow ? 12 : 24, verticalSpacing: 8) {
             GridRow {
                 Text("")
                 ForEach(Array(names.enumerated()), id: \.offset) { _, name in
@@ -173,14 +176,15 @@ private struct StatsTable: View {
 
     private func row(_ title: String, _ value: @escaping (Int) -> String) -> some View {
         GridRow {
-            Text(title).foregroundStyle(.secondary)
+            Text(title).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ForEach(names.indices, id: \.self) { Text(value($0)) }
         }
     }
 
     private func ratio(_ won: Int, _ played: Int) -> String {
         guard played > 0 else { return "-" }
-        return "\(won) / \(played)（\(Int((Double(won) / Double(played) * 100).rounded()))%）"
+        let percent = Int((Double(won) / Double(played) * 100).rounded())
+        return isNarrow ? "\(won) / \(played)\n\(percent)%" : "\(won) / \(played)（\(percent)%）"
     }
 }
 

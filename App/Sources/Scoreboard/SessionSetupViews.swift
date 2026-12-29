@@ -50,10 +50,8 @@ struct NewSessionView: View {
                 }
                 if selected.count >= 2 {
                     Section("第1ゲーム") {
-                        Picker("最初のサーブ", selection: $firstServer) { firstPair }
-                            .pickerStyle(.segmented)
-                        Picker("画面の左側", selection: $firstLeft) { firstPair }
-                            .pickerStyle(.segmented)
+                        firstPairPicker("最初のサーブ", selection: $firstServer)
+                        firstPairPicker("画面の左側", selection: $firstLeft)
                     }
                 }
             }
@@ -82,9 +80,17 @@ struct NewSessionView: View {
         }
     }
 
-    @ViewBuilder private var firstPair: some View {
-        ForEach(Array(selected.prefix(2).enumerated()), id: \.offset) { i, player in
-            Text(player.name).tag(i)
+    /// 最初の2人から選ぶ行。区切りの選択だけだと題が出ないので、左に添える。
+    private func firstPairPicker(_ title: String, selection: Binding<Int>) -> some View {
+        LabeledContent(title) {
+            Picker(title, selection: selection) {
+                ForEach(Array(selected.prefix(2).enumerated()), id: \.offset) { i, player in
+                    Text(player.name).tag(i)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 360)
         }
     }
 

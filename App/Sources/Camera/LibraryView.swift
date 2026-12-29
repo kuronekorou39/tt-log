@@ -75,8 +75,9 @@ private struct SessionClipsView: View {
                             }
                             Spacer()
                             if let g = clip.gameIndex, let last = index.game(g)?.points.last {
-                                Text("\(last.scores[0]) - \(last.scores[1])")
+                                Text(score(last.scores, inGame: g))
                                     .font(.title3.monospacedDigit())
+                                    .lineLimit(1)
                             }
                         }
                     }
@@ -100,6 +101,13 @@ private struct SessionClipsView: View {
         let start = (index.clips.map(\.startedAt).min() ?? index.startedAt).addingTimeInterval(-margin)
         let end = (index.clips.compactMap(\.endedAt).max() ?? Date()).addingTimeInterval(margin)
         return deviceLog.samples(from: start, to: end)
+    }
+
+    /// 3人以上で回したときは、ゲームごとの2人の名前も添える。
+    private func score(_ scores: [Int], inGame g: Int) -> String {
+        let score = "\(scores[0]) - \(scores[1])"
+        guard index.playerNames.count > 2 else { return score }
+        return "\(index.name(0, inGame: g)) \(score) \(index.name(1, inGame: g))"
     }
 
     private func title(_ clip: CameraSessionIndex.Clip) -> String {

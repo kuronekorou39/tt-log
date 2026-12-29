@@ -61,13 +61,18 @@ struct LineupSheet: View {
                         .disabled(!model.resting.contains(i) && model.activePlayers.count <= 2)
                     }
                     if !others.isEmpty {
-                        Menu("追加") {
+                        Menu {
                             ForEach(others) { player in
                                 Button(player.name) {
                                     model.addPlayer(player)
                                     loadSides()
                                 }
                             }
+                        } label: {
+                            // 文字の上だけでなく、行のどこを押しても開くように
+                            Text("追加")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
                     }
                 }
