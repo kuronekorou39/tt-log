@@ -35,7 +35,12 @@ final class ScoreboardModel: ObservableObject {
         self.context = context
         listener.onCommand = { [weak self] command in self?.handle(command, source: .voice) }
         listener.onRejected = { [weak self] _ in self?.playTone(.rejected) }
-        listener.onUnmatched = { [weak self] reading in self?.handleScoreCall(reading) }
+        listener.onUnmatched = { [weak self] reading in self?.handleScoreCall(ScoreCallParser.pairs(in: reading)) }
+        listener.onInstantScore = { [weak self] pairs in self?.handleScoreCall(pairs, advancesOnly: true) }
+        listener.onGarbledScore = { [weak self] reading in
+            guard let scores = self?.log?.state.scores else { return nil }
+            return self?.handleScoreCall(GarbledScore.pairs(in: reading, scores: scores), advancesOnly: true)
+        }
         listener.onUnresolvedScore = { [weak self] in
             if self?.log != nil { self?.playTone(.rejected) }
         }
@@ -220,12 +225,14 @@ final class ScoreboardModel: ObservableObject {
     // MARK: -
 
     /// 口で言ったスコア（「ななきゅう」など）を反映する。受け付けたら説明を返す。
-    private func handleScoreCall(_ reading: String) -> String? {
-        guard var log else { return nil }
-        let pairs = ScoreCallParser.pairs(in: reading)
-        guard !pairs.isEmpty else { return nil }
+    /// - Parameter advancesOnly: 点が進むときだけ受け付ける（いまのスコアの確認では鳴らさない）。
+    private func handleScoreCall(_ pairs: Set<[Int]>, advancesOnly: Bool = false) -> String? {
+        guard var log, !pairs.isEmpty else { return nil }
         // 決められないときは鳴らさない（他の候補で決まるかもしれない。最後に listener が知らせる）
         guard let resolution = ScoreCallResolver.resolve(pairs: pairs, log: log, allowsUndo: voiceOperations.contains(.undo)) else { return nil }
+        if advancesOnly {
+            guard case .points = resolution else { return nil }
+        }
         let now = Date()
         switch resolution {
         case .confirm:

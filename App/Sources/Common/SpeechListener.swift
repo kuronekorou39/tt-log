@@ -69,10 +69,12 @@ enum MicPick: String, CaseIterable, Identifiable {
 ///
 /// 発話の区切り：認識結果の更新が `silenceInterval` 止まったら1発話とみなし、
 /// 認識タスクを作り直す（1タスク = 1発話 にして、前の発話の文字が混ざらないようにする）。
+/// ただし声が続いている間は、その声が文字になるまで待つ（`UtteranceEnd`）。
 ///
 /// 即時モード（既定）：話している途中の文字から得点の言葉を見つけたら、区切りを待たずに反映する（`WordSpotter`）。
 /// 言葉の後ろに続きがなければ `instantConfirm` だけ待ってから受け付ける（「右に行く」で点を入れないため）。
-/// スコアの言い方と操作語（戻す・リセットなど）は、これまで通り発話の区切りで判定する。
+/// スコアは「3-1」の形の文字が出て、いまの得点から進む形ならすぐ反映する。
+/// 操作語（戻す・リセットなど）とそれ以外のスコアの言い方は、発話の区切りで判定する。
 ///
 /// 試作中は、発話ごとの音声（直前数秒）と認識結果をファイルに残す（`VoiceLogStore`）。
 @MainActor
@@ -115,6 +117,10 @@ final class SpeechListener: ObservableObject {
     var onRejected: ((VoiceCommand) -> Void)?
     /// 操作語に当てはまらなかった発話の読みを渡す。受け付けたら説明を返す（スコアを口で言った、など）。
     var onUnmatched: ((String) -> String?)?
+    /// 話している途中の文字に出たスコアの組を渡す。点を進めたら説明を返す。
+    var onInstantScore: ((Set<[Int]>) -> String?)?
+    /// どの言い方にも当てはまらなかった発話の読みを渡す。化けたスコアとして受け付けたら説明を返す。
+    var onGarbledScore: ((String) -> String?)?
     /// スコアの形の発話が、どの候補でも決められなかったとき（1回だけ呼ぶ）。
     var onUnresolvedScore: (() -> Void)?
 
@@ -171,6 +177,8 @@ final class SpeechListener: ObservableObject {
     private var instantFired: [(command: VoiceCommand, accepted: Bool, delay: Double)] = []
     /// いまの発話で見つけた言葉（続きがくっついたものを除く）が、最初に文字に出た時刻。
     private var instantSeenAt: [Date] = []
+    /// いまの発話で即時に反映したスコアの説明と、何個目のスコアだったか。
+    private var scoresFired: [(position: Int, note: String)] = []
     private var burstWatch: Task<Void, Never>?
     /// 最後に認識の文字が届いた時刻（文字にならなかった大きな音を見分けるため）。
     private var lastTextAt: Date?
@@ -376,6 +384,7 @@ final class SpeechListener: ObservableObject {
         currentPartials = []
         instantFired = []
         instantSeenAt = []
+        scoresFired = []
         confirmTask?.cancel()
         if replay.isEmpty { audioBox.clearRecent() }
         replaying = !replay.isEmpty
@@ -420,11 +429,13 @@ final class SpeechListener: ObservableObject {
         }
         if isFinal || errorMessage != nil {
             spotInstant(stable: true)
+            spotScore()
             finishUtterance(generation: gen)
             return
         }
         if instantMode {
             spotInstant(stable: false)
+            spotScore()
             confirmTask?.cancel()
             confirmTask = Task { [weak self, instantConfirm] in
                 try? await Task.sleep(for: instantConfirm)
@@ -436,9 +447,20 @@ final class SpeechListener: ObservableObject {
         let wait = min(quickWait() ?? silenceInterval, silenceInterval)
         silenceTask = Task { [weak self] in
             try? await Task.sleep(for: wait)
+            while !Task.isCancelled, let rest = self?.remainingVoiceWait() {
+                try? await Task.sleep(for: .seconds(rest))
+            }
             guard !Task.isCancelled else { return }
             self?.finishUtterance(generation: gen)
         }
+    }
+
+    /// 文字は止まったが声が続いているとき、あと何秒待つか。
+    /// もう反映した発話と、操作語を言い終わった発話は待たない。
+    private func remainingVoiceWait() -> TimeInterval? {
+        guard scoresFired.isEmpty, instantFired.isEmpty, let best = currentTexts.first, let lastTextAt,
+              matcher.match(reading: ReadingConverter.hiragana(best)) == nil else { return nil }
+        return UtteranceEnd.remainingWait(now: Date(), lastText: lastTextAt, lastVoice: audioBox.voiceAt)
     }
 
     /// 話している途中の文字から得点の言葉を探し、まだ反映していないものを反映する。
@@ -456,6 +478,17 @@ final class SpeechListener: ObservableObject {
             let accepted = gate.accept(command, at: now)
             if accepted { onCommand?(command) } else { onRejected?(command) }
             instantFired.append((command, accepted, now.timeIntervalSince(instantSeenAt[k])))
+        }
+    }
+
+    /// 話している途中の文字に「3-1」の形のスコアが出たら、区切りを待たずに反映する。
+    /// スコアはいまの値を言うものなので、認識が文字を書き直しても二重には入らない。
+    /// 書き直しで別の点が続けて入らないよう、何個目のスコアまで反映したかを覚えておく。
+    private func spotScore() {
+        guard instantMode, let onInstantScore, let best = currentTexts.first else { return }
+        for (position, pairs) in ScoreCallParser.joinedCalls(in: best).enumerated()
+        where position > (scoresFired.last?.position ?? -1) {
+            if let note = onInstantScore(pairs) { scoresFired.append((position, note)) }
         }
     }
 
@@ -479,6 +512,7 @@ final class SpeechListener: ObservableObject {
         let texts = currentTexts
         let partials = currentPartials
         let fired = instantFired
+        let scores = scoresFired
         let audio = audioBox.takeRecent()
         task?.cancel()
         audioBox.request?.endAudio()
@@ -509,6 +543,17 @@ final class SpeechListener: ObservableObject {
             ))
             return
         }
+        if let last = scores.last {
+            // 話している途中で反映済み
+            let audioFile = recordsAudio ? store.saveAudio(audio, at: now) : nil
+            record(Utterance(
+                time: now, text: best, alternatives: Array(texts.dropFirst()), partials: partials,
+                reading: reading, command: nil, accepted: true,
+                note: last.note + " 即時" + (scores.count > 1 ? " \(scores.count)件" : ""), audioFile: audioFile,
+                settings: currentSettings
+            ))
+            return
+        }
         search: for text in texts {
             for r in [ReadingConverter.hiragana(text), text] {
                 if let c = matcher.match(reading: r) {
@@ -535,6 +580,9 @@ final class SpeechListener: ObservableObject {
         if let command {
             accepted = gate.accept(command, at: now)
             if accepted { onCommand?(command) } else { onRejected?(command) }
+        } else if !accepted, let n = onGarbledScore?(reading) {
+            note = n + " 読み替え"
+            accepted = true
         } else if !accepted, texts.contains(where: { looksLikeScore($0) }) {
             // スコアの形をしているのに、いまの得点に照らして決められなかった
             note = "スコアとして決められない"
@@ -707,6 +755,7 @@ private final class AudioBox: @unchecked Sendable {
     /// 大きな音が続いているフレーム数。
     private var loudFrames: AVAudioFramePosition = 0
     private var _burstAt: Date?
+    private var _voiceAt: Date?
 
     /// 周りの音よりこれだけ大きければ「大きな音」とみなす（dB）。
     private static let burstMarginDB: Float = 12
@@ -725,6 +774,11 @@ private final class AudioBox: @unchecked Sendable {
     /// 声らしい大きな音が始まった時刻（まだ確かめていないもの）。
     var burstAt: Date? {
         lock.lock(); defer { lock.unlock() }; return _burstAt
+    }
+
+    /// 最後に声らしい長さの大きな音がしていた時刻。
+    var voiceAt: Date? {
+        lock.lock(); defer { lock.unlock() }; return _voiceAt
     }
 
     func clearBurst() {
@@ -772,6 +826,7 @@ private final class AudioBox: @unchecked Sendable {
             if before < minFrames, loudFrames >= minFrames, _burstAt == nil {
                 _burstAt = Date().addingTimeInterval(-Self.burstMinSeconds)
             }
+            if loudFrames >= minFrames { _voiceAt = Date() }
         } else {
             loudFrames = 0
         }

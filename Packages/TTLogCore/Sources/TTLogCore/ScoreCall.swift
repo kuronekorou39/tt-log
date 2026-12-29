@@ -32,7 +32,12 @@ public enum ScoreCallParser {
     /// 認識はスコアを言ったときだけハイフンでつなぐので、前後に言葉があっても拾う。
     /// 3つ以上つながったら（「5-6-3」）、となり合う組をすべて候補にする。
     private static func hyphenPairs(_ reading: String) -> Set<[Int]> {
-        var results = Set<[Int]>()
+        joinedCalls(in: reading).reduce(into: []) { $0.formUnion($1) }
+    }
+
+    /// ハイフンでつながった数の並びごとに、となり合う組を出てきた順に返す（「1-3からの1-4」→ 1-3、1-4）。
+    /// 話している途中の文字から、言い終わったスコアを順に拾うのに使う。
+    public static func joinedCalls(in reading: String) -> [Set<[Int]>] {
         var groups: [[Int]] = [[]]
         var digits = ""
         var lastWasHyphen = false
@@ -55,10 +60,7 @@ public enum ScoreCallParser {
             }
         }
         flushNumber()
-        for g in groups where g.count >= 2 {
-            for i in 0..<(g.count - 1) { results.insert([g[i], g[i + 1]]) }
-        }
-        return results
+        return groups.filter { $0.count >= 2 }.map { g in Set(zip(g, g.dropFirst()).map { [$0, $1] }) }
     }
 
     private static func search(_ s: [Unicode.Scalar], from i: Int, numbers: [Int], into results: inout Set<[Int]>) {
