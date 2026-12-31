@@ -2027,39 +2027,72 @@ const anyFace = () => HAS_FACES && Object.values(faceSet).some(f => f.mode !== '
 let faceLabels = {};
 try { faceLabels = JSON.parse(store.get(LABEL_KEY)) || {}; } catch {}
 const labelName = l => l === 'x' ? 'その他' : l === 'off' ? '隠さない' : DATA.names[+l.slice(1)];
-// 台の左右の人のラベル
-const sideLabel = (g, side) => `p${g.pl[side === 'L' ? g.vl : 1 - g.vl]}`;
+// 台の左（L）・右（R）の人と、待っている人（W）のラベル。待っている人が2人以上いると、誰かは決められない
+const sideLabel = (g, side) => {
+  if (side !== 'W') return `p${g.pl[side === 'L' ? g.vl : 1 - g.vl]}`;
+  const rest = DATA.names.map((_, k) => k).filter(k => !g.pl.includes(k));
+  return rest.length === 1 ? `p${rest[0]}` : 'x';
+};
 
 // 頭のつながりごとの左右の見立て（試合の外で使う。試合中はコマごとに labelAt で決める）。
 // 試合の外での位置から決め、試合の外に映っていなければ試合中の位置から。カメラのすぐ前は数えない
 const NEAR_CAMERA = 0.05;     // 頭の半径（画面の幅に対する割合）がこれより大きければカメラのすぐ前
 const MIN_IN_PLAY = 5;        // 試合中にこれだけ映っていれば、その位置で決める（コマ数）
 const MIN_OUT_OF_PLAY = 15;   // 試合の外だけなら、これだけ映っていれば位置で決める
+// 3人以上のときは、台の奥で待っている人も映る。左右それぞれの対戦者の頭の大きさの、この割合より小さければ待っている人。
+// 対戦者が画面の外にいる時間の長いゲームがあるので、大きさはゲームごとの中央値を並べた真ん中から決める
+const FAR_RATIO = 0.6;
+const middle = xs => xs.sort((a, b) => a - b)[xs.length >> 1];
+let farLimit = null;
+function findFarLimit() {
+  const out = { L: 0, R: 0 };
+  if (DATA.names.length < 3) return out;
+  const sizes = { L: [], R: [] };
+  for (const g of DATA.games) {
+    if (!FACES[g.n]) continue;
+    const { frames, fps } = FACES[g.n], ranges = g.points.filter(p => p.r).map(p => p.r), biggest = { L: [], R: [] };
+    frames.forEach((heads, k) => {
+      if (!ranges.some(([a, b]) => a <= k / fps && k / fps <= b)) return;
+      for (const side of ['L', 'R']) {
+        const rs = heads.filter(h => h[2] <= NEAR_CAMERA && (h[0] < 0.5) === (side === 'L')).map(h => h[2]);
+        if (rs.length) biggest[side].push(Math.max(...rs));
+      }
+    });
+    for (const side of ['L', 'R']) if (biggest[side].length) sizes[side].push(middle(biggest[side]));
+  }
+  for (const side of ['L', 'R']) if (sizes[side].length) out[side] = middle(sizes[side]) * FAR_RATIO;
+  return out;
+}
+function sideAt(x, r) {
+  const side = x < 0.5 ? 'L' : 'R';
+  farLimit ||= findFarLimit();
+  return r < farLimit[side] ? 'W' : side;
+}
 const sideCache = {};
 function sidesOf(g) {
   if (sideCache[g.n]) return sideCache[g.n];
-  const F = FACES[g.n], inPlayX = {}, outPlay = {};
+  const F = FACES[g.n], inPlay = {}, outPlay = {};
   const ranges = g.points.filter(p => p.r).map(p => p.r);
   F.frames.forEach((heads, k) => {
     const t = k / F.fps;
     const playing = ranges.some(([a, b]) => a <= t && t <= b);
     for (const [x, , r, tid] of heads) {
       if (r > NEAR_CAMERA) continue;
-      ((playing ? inPlayX : outPlay)[tid] ||= []).push(x);
+      ((playing ? inPlay : outPlay)[tid] ||= []).push([x, r]);
     }
   });
-  const median = xs => xs.sort((a, b) => a - b)[xs.length >> 1];
   const out = {};
   for (const tid of Object.keys(F.tracks)) {
-    const xs = F.tracks[tid].n < MIN_DETECTIONS ? null
-      : outPlay[tid]?.length >= MIN_OUT_OF_PLAY ? outPlay[tid] : inPlayX[tid]?.length >= MIN_IN_PLAY ? inPlayX[tid] : null;
-    out[tid] = xs ? (median(xs) < 0.5 ? 'L' : 'R') : 'X';
+    const at = F.tracks[tid].n < MIN_DETECTIONS ? null
+      : outPlay[tid]?.length >= MIN_OUT_OF_PLAY ? outPlay[tid] : inPlay[tid]?.length >= MIN_IN_PLAY ? inPlay[tid] : null;
+    out[tid] = !at ? 'X' : at.filter(([x, r]) => sideAt(x, r) === 'W').length * 2 > at.length ? 'W'
+      : middle(at.map(([x]) => x)) < 0.5 ? 'L' : 'R';
   }
   return (sideCache[g.n] = out);
 }
 function autoLabel(g, tid) {
   const side = FACES[g.n] ? sidesOf(g)[tid] : null;
-  return side === 'L' || side === 'R' ? sideLabel(g, side) : 'x';
+  return side && side !== 'X' ? sideLabel(g, side) : 'x';
 }
 function labelOf(g, tid) { return faceLabels[`${g.n}-${tid}`] || autoLabel(g, tid); }
 // 映像の中の1つの頭のラベル。試合中は、その瞬間に台の左右どちらにいるかで決める
@@ -2076,7 +2109,7 @@ function frameSides(g) {
     const t = k / F.fps, playing = ranges.some(([a, b]) => a <= t && t <= b);
     for (const [x, , r, tid] of heads) {
       const ok = playing && r <= NEAR_CAMERA && F.tracks[tid].n >= MIN_DETECTIONS;
-      (byTrack[tid] ||= []).push([k, ok ? (x < 0.5 ? 'L' : 'R') : null]);
+      (byTrack[tid] ||= []).push([k, ok ? sideAt(x, r) : null]);
     }
   });
   const out = {};
@@ -2105,6 +2138,11 @@ function labelAt(g, head, t, labels = faceLabels) {
   if (fixed) return fixed;
   const side = frameSides(g)[`${Math.floor(t * FACES[g.n].fps)}-${tid}`];
   if (side) return sideLabel(g, side);
+  // 3人以上のときは、ゲームの前後にほかの2人が打っていることがあり、左右では誰か決められない
+  if (DATA.names.length > 2) {
+    const ranges = g.points.filter(p => p.r).map(p => p.r);
+    if (!ranges.some(([a]) => a <= t) || !ranges.some(([, b]) => t <= b)) return 'x';
+  }
   return autoLabel(g, tid);
 }
 
